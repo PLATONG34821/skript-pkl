@@ -10,6 +10,7 @@
   <a href="https://github.com/PLATONG34821/skript-pkl/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/PLATONG34821/skript-pkl/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/PLATONG34821/skript-pkl/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/PLATONG34821/skript-pkl"></a>
   <a href="https://github.com/PLATONG34821/skript-pkl/wiki"><img alt="Wiki" src="https://img.shields.io/badge/docs-wiki-green"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/PLATONG34821/skript-pkl"></a>
 </p>
 
 <p align="center">
