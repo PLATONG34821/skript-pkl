@@ -11,6 +11,7 @@
   <a href="https://github.com/PLATONG34821/skript-pkl/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/PLATONG34821/skript-pkl"></a>
   <a href="https://github.com/PLATONG34821/skript-pkl/wiki"><img alt="Wiki" src="https://img.shields.io/badge/docs-wiki-green"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/PLATONG34821/skript-pkl"></a>
+  <a href="https://github.com/sponsors/PLATONG34821"><img alt="Sponsor" src="https://img.shields.io/badge/sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white"></a>
 </p>
 
 <p align="center">
