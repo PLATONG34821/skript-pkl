@@ -1,0 +1,20 @@
+name: skript-pkl
+version: '${version}'
+main: io.github.platong34821.skriptpkl.SkriptPklPlugin
+api-version: '1.21'
+description: Apple Pkl configuration addon for Skript
+authors: [PLATONG34821]
+website: https://github.com/PLATONG34821/skript-pkl
+depend: [Skript]
+libraries:
+  - org.pkl-lang:pkl-core:0.33.1
+commands:
+  skriptpkl:
+    description: Manage and reload loaded Apple Pkl modules
+    usage: /skriptpkl <list|reload|unload> [id|all]
+    permission: skriptpkl.admin
+    aliases: [skpkl]
+permissions:
+  skriptpkl.admin:
+    description: Manage skript-pkl loaded modules
+    default: op
