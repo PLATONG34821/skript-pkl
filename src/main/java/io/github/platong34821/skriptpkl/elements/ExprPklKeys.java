@@ -1,5 +1,9 @@
 package io.github.platong34821.skriptpkl.elements;
 
+import ch.njol.skript.doc.Description;
+import ch.njol.skript.doc.Examples;
+import ch.njol.skript.doc.Name;
+import ch.njol.skript.doc.Since;
 import ch.njol.skript.lang.Expression;
 import ch.njol.skript.lang.SkriptParser.ParseResult;
 import ch.njol.skript.lang.util.SimpleExpression;
@@ -14,6 +18,19 @@ import org.skriptlang.skript.registration.SyntaxRegistry;
 
 import java.util.List;
 
+@Name("Pkl Keys / Nodes")
+@Description({
+        "Returns child keys, direct dot-joined node paths, or all recursive nested node paths from a loaded Apple Pkl module.",
+        "Preserves exact Pkl declaration order."
+})
+@Examples({
+        "loop pkl keys \"items\" from \"shop\":",
+        "loop pkl keys from \"shop\":",
+        "loop pkl nodes \"items\" from \"shop\":",
+        "loop pkl all nodes \"items\" from \"shop\":",
+        "loop pkl nodes with keys \"items\" from \"shop\":"
+})
+@Since("1.0.0, 1.1.0 (recursive all nodes / nodes with keys)")
 public class ExprPklKeys extends SimpleExpression<String> {
 
     public static void register(SyntaxRegistry registry) {
@@ -21,20 +38,20 @@ public class ExprPklKeys extends SimpleExpression<String> {
                 .supplier(ExprPklKeys::new)
                 .priority(SyntaxInfo.COMBINED)
                 .addPatterns(
-                        "pkl (1:(keys|node[ ]keys)|2:nodes) %string% (from|of|in) %string%",
-                        "pkl (1:(keys|node[ ]keys)|2:nodes) (from|of|in) %string%"
+                        "pkl (1:(keys|node[ ]keys)|2:nodes|3:(all nodes|nodes with keys)) %string% (from|of|in) %string%",
+                        "pkl (1:(keys|node[ ]keys)|2:nodes|3:(all nodes|nodes with keys)) (from|of|in) %string%"
                 )
                 .build());
     }
 
-    private boolean fullNodes;
+    private int mode; // 1=keys, 2=nodes (1 level), 3=recursive all nodes
     private @Nullable Expression<String> pathExpr;
     private Expression<String> idExpr;
 
     @SuppressWarnings("unchecked")
     @Override
     public boolean init(Expression<?>[] exprs, int matchedPattern, Kleenean isDelayed, ParseResult parseResult) {
-        this.fullNodes = parseResult.mark == 2;
+        this.mode = parseResult.mark;
         if (matchedPattern == 0) {
             this.pathExpr = (Expression<String>) exprs[0];
             this.idExpr = (Expression<String>) exprs[1];
@@ -53,11 +70,13 @@ public class ExprPklKeys extends SimpleExpression<String> {
         }
         String path = pathExpr != null ? pathExpr.getSingle(event) : null;
         PklManager manager = SkriptPklPlugin.getInstance().getPklManager();
-        List<String> keys = manager.getKeys(id, path, fullNodes);
-        if (keys == null) {
+        List<String> result = (mode == 3)
+                ? manager.getRecursiveNodes(id, path)
+                : manager.getKeys(id, path, mode == 2);
+        if (result == null) {
             return null;
         }
-        return keys.toArray(new String[0]);
+        return result.toArray(new String[0]);
     }
 
     @Override
@@ -72,7 +91,11 @@ public class ExprPklKeys extends SimpleExpression<String> {
 
     @Override
     public String toString(@Nullable Event event, boolean debug) {
-        String kind = fullNodes ? "nodes" : "keys";
+        String kind = switch (mode) {
+            case 2 -> "nodes";
+            case 3 -> "all nodes";
+            default -> "keys";
+        };
         if (pathExpr != null) {
             return "pkl " + kind + " " + pathExpr.toString(event, debug) + " from " + idExpr.toString(event, debug);
         }

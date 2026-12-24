@@ -2,6 +2,7 @@ name: skript-pkl
 version: '${version}'
 main: io.github.platong34821.skriptpkl.SkriptPklPlugin
 api-version: '1.21'
+folia-supported: true
 description: Apple Pkl configuration addon for Skript
 authors: [PLATONG34821]
 website: https://github.com/PLATONG34821/skript-pkl
@@ -11,7 +12,7 @@ libraries:
 commands:
   skriptpkl:
     description: Manage and reload loaded Apple Pkl modules
-    usage: /skriptpkl <list|reload|unload> [id|all]
+    usage: /skriptpkl <list|info|reload|unload> [id|all]
     permission: skriptpkl.admin
     aliases: [skpkl]
 permissions:

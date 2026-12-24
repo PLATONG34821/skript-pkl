@@ -1,5 +1,9 @@
 package io.github.platong34821.skriptpkl.elements;
 
+import ch.njol.skript.doc.Description;
+import ch.njol.skript.doc.Examples;
+import ch.njol.skript.doc.Name;
+import ch.njol.skript.doc.Since;
 import ch.njol.skript.lang.Expression;
 import ch.njol.skript.lang.SkriptParser.ParseResult;
 import ch.njol.skript.lang.util.SimpleExpression;
@@ -14,8 +18,20 @@ import org.skriptlang.skript.registration.SyntaxInfo;
 import org.skriptlang.skript.registration.SyntaxRegistry;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 
+@Name("Pkl Value / List")
+@Description({
+        "Reads a single scalar value or a list (Listing/List/Set) from a loaded Apple Pkl module by dot-path.",
+        "Supports nested list indexing (e.g. 'items.0.name'), quoted dotted keys, and automatically converts Pkl Durations into Skript Timespans."
+})
+@Examples({
+        "set {_name} to pkl value \"items.sword.name\" from \"shop\"",
+        "set {_price} to pkl value \"items.sword.price\" from \"shop\"",
+        "loop pkl list \"tiers\" from \"shop\":"
+})
+@Since("1.0.0")
 public class ExprPklValue extends SimpleExpression<Object> {
 
     public static void register(SyntaxRegistry registry) {
@@ -52,11 +68,13 @@ public class ExprPklValue extends SimpleExpression<Object> {
             if (list == null) {
                 return null;
             }
-            Object[] out = new Object[list.size()];
-            for (int i = 0; i < list.size(); i++) {
-                out[i] = adaptForSkript(list.get(i));
+            List<Object> out = new ArrayList<>(list.size());
+            for (Object item : list) {
+                if (item != null) {
+                    out.add(adaptForSkript(item));
+                }
             }
-            return out;
+            return out.toArray(new Object[0]);
         }
         Object val = manager.getValue(id, path);
         if (val == null) {

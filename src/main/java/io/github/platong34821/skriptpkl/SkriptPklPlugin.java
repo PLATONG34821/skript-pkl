@@ -1,13 +1,18 @@
 package io.github.platong34821.skriptpkl;
 
 import ch.njol.skript.Skript;
+import io.github.platong34821.skriptpkl.elements.CondPklEmpty;
 import io.github.platong34821.skriptpkl.elements.CondPklLoaded;
 import io.github.platong34821.skriptpkl.elements.CondPklPathExists;
 import io.github.platong34821.skriptpkl.elements.EffLoadPkl;
+import io.github.platong34821.skriptpkl.elements.EffLoadPklDirectory;
 import io.github.platong34821.skriptpkl.elements.EffUnloadPkl;
 import io.github.platong34821.skriptpkl.elements.ExprLoadedPkls;
 import io.github.platong34821.skriptpkl.elements.ExprPklError;
 import io.github.platong34821.skriptpkl.elements.ExprPklKeys;
+import io.github.platong34821.skriptpkl.elements.ExprPklRender;
+import io.github.platong34821.skriptpkl.elements.ExprPklSize;
+import io.github.platong34821.skriptpkl.elements.ExprPklType;
 import io.github.platong34821.skriptpkl.elements.ExprPklValue;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -56,13 +61,18 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
         this.addon = Skript.instance().registerAddon(SkriptPklPlugin.class, "skript-pkl");
         SyntaxRegistry registry = this.addon.syntaxRegistry();
         EffLoadPkl.register(registry);
+        EffLoadPklDirectory.register(registry);
         EffUnloadPkl.register(registry);
         ExprPklValue.register(registry);
         ExprPklKeys.register(registry);
+        ExprPklSize.register(registry);
+        ExprPklType.register(registry);
+        ExprPklRender.register(registry);
         ExprLoadedPkls.register(registry);
         ExprPklError.register(registry);
         CondPklLoaded.register(registry);
         CondPklPathExists.register(registry);
+        CondPklEmpty.register(registry);
 
         PluginCommand cmd = getCommand("skriptpkl");
         if (cmd != null) {
@@ -95,13 +105,32 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
             for (String id : ids) {
                 PklManager.LoadedPkl entry = pklManager.getLoaded(id);
                 if (entry != null) {
-                    sender.sendMessage(Component.text(" - " + id + " -> " + entry.sourcePath(), NamedTextColor.WHITE));
+                    sender.sendMessage(Component.text(" - " + id + " (" + entry.root().size() + " keys) -> " + entry.sourcePath(), NamedTextColor.WHITE));
                 }
             }
             return true;
         }
 
         String sub = args[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("info")) {
+            if (args.length < 2) {
+                sender.sendMessage(Component.text("Usage: /" + label + " info <id>", NamedTextColor.RED));
+                return true;
+            }
+            PklManager.LoadedPkl entry = pklManager.getLoaded(args[1]);
+            if (entry == null) {
+                sender.sendMessage(Component.text("[skript-pkl] Pkl '" + args[1] + "' is not loaded.", NamedTextColor.YELLOW));
+                return true;
+            }
+            sender.sendMessage(Component.text("[skript-pkl] Info for '" + entry.id() + "':", NamedTextColor.AQUA));
+            sender.sendMessage(Component.text(" Source: " + entry.sourcePath(), NamedTextColor.WHITE));
+            sender.sendMessage(Component.text(" Top keys: " + String.join(", ", entry.root().keySet()), NamedTextColor.GRAY));
+            if (!entry.externalProperties().isEmpty()) {
+                sender.sendMessage(Component.text(" External props: " + entry.externalProperties(), NamedTextColor.GRAY));
+            }
+            return true;
+        }
+
         if (sub.equals("reload")) {
             if (args.length < 2 || args[1].equalsIgnoreCase("all")) {
                 int total = pklManager.getLoadedIds().size();
@@ -124,7 +153,13 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
 
         if (sub.equals("unload")) {
             if (args.length < 2) {
-                sender.sendMessage(Component.text("Usage: /" + label + " unload <id>", NamedTextColor.RED));
+                sender.sendMessage(Component.text("Usage: /" + label + " unload <id|all>", NamedTextColor.RED));
+                return true;
+            }
+            if (args[1].equalsIgnoreCase("all")) {
+                int count = pklManager.getLoadedIds().size();
+                pklManager.unloadAll();
+                sender.sendMessage(Component.text("[skript-pkl] Unloaded " + count + " Pkl module(s).", NamedTextColor.GREEN));
                 return true;
             }
             String id = args[1];
@@ -136,7 +171,7 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
             return true;
         }
 
-        sender.sendMessage(Component.text("Usage: /" + label + " <list|reload|unload> [id|all]", NamedTextColor.YELLOW));
+        sender.sendMessage(Component.text("Usage: /" + label + " <list|info|reload|unload> [id|all]", NamedTextColor.YELLOW));
         return true;
     }
 
@@ -144,17 +179,17 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
     public @Nullable List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command,
                                                 @NotNull String alias, @NotNull String[] args) {
         if (args.length == 1) {
-            return filterPrefix(List.of("list", "reload", "unload"), args[0]);
+            return filterPrefix(List.of("list", "info", "reload", "unload"), args[0]);
         }
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
-            if (sub.equals("reload")) {
+            if (sub.equals("reload") || sub.equals("unload")) {
                 List<String> opts = new ArrayList<>();
                 opts.add("all");
                 opts.addAll(pklManager.getLoadedIds());
                 return filterPrefix(opts, args[1]);
             }
-            if (sub.equals("unload")) {
+            if (sub.equals("info")) {
                 return filterPrefix(new ArrayList<>(pklManager.getLoadedIds()), args[1]);
             }
         }

@@ -1,5 +1,9 @@
 package io.github.platong34821.skriptpkl.elements;
 
+import ch.njol.skript.doc.Description;
+import ch.njol.skript.doc.Examples;
+import ch.njol.skript.doc.Name;
+import ch.njol.skript.doc.Since;
 import ch.njol.skript.lang.Expression;
 import ch.njol.skript.lang.SkriptParser.ParseResult;
 import ch.njol.skript.lang.util.SimpleExpression;
@@ -11,6 +15,14 @@ import org.skriptlang.skript.registration.DefaultSyntaxInfos;
 import org.skriptlang.skript.registration.SyntaxInfo;
 import org.skriptlang.skript.registration.SyntaxRegistry;
 
+@Name("Last Pkl Error")
+@Description("Returns the most recent Pkl evaluation or validation error message, or unset if the last load succeeded.")
+@Examples({
+        "load pkl \"plugins/Skript/data/shop.pkl\" as \"shop\"",
+        "if last pkl error is set:",
+        "    send \"<red>%last pkl error%\" to console"
+})
+@Since("1.0.0")
 public class ExprPklError extends SimpleExpression<String> {
 
     public static void register(SyntaxRegistry registry) {

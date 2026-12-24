@@ -1,5 +1,9 @@
 package io.github.platong34821.skriptpkl.elements;
 
+import ch.njol.skript.doc.Description;
+import ch.njol.skript.doc.Examples;
+import ch.njol.skript.doc.Name;
+import ch.njol.skript.doc.Since;
 import ch.njol.skript.lang.Expression;
 import ch.njol.skript.lang.SkriptParser.ParseResult;
 import ch.njol.skript.lang.util.SimpleExpression;
@@ -15,6 +19,13 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+@Name("All Loaded Pkls")
+@Description("Returns the sorted list of IDs for all currently loaded Apple Pkl modules.")
+@Examples({
+        "loop all loaded pkls:",
+        "    broadcast \"%loop-value%\""
+})
+@Since("1.0.0")
 public class ExprLoadedPkls extends SimpleExpression<String> {
 
     public static void register(SyntaxRegistry registry) {
