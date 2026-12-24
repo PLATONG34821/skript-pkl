@@ -8,8 +8,13 @@ import org.junit.jupiter.api.io.TempDir;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -321,5 +326,129 @@ class PklManagerTest {
         assertFalse(mgr.load("bad\0path.pkl", "bad_path"));
         assertNotNull(mgr.getLastError());
         assertTrue(mgr.getLastError().contains("Invalid Pkl path"));
+    }
+
+    @Test
+    void supportsInlineTextEnvVariablesAndSharedEvaluatorBatch(@TempDir Path tempDir) throws Exception {
+        PklManager mgr = new PklManager(tempDir, LOG);
+
+        // Inline Pkl text with both external properties and environment variables
+        String src = """
+                envMode: String = read("env:SK_MODE")
+                propMult: Float = read("prop:mult").toFloat()
+                total = (100 * propMult).round()
+                """;
+        assertTrue(mgr.loadText(src, "inline_cfg", Map.of("mult", "2.5"), Map.of("SK_MODE", "live")),
+                () -> "loadText failed: " + mgr.getLastError());
+        assertEquals("live", mgr.getValue("inline_cfg", "envMode"));
+        assertEquals(250.0, ((Number) mgr.getValue("inline_cfg", "total")).doubleValue(), 1e-9);
+
+        // Reloading inline text fails gracefully without NPE
+        assertFalse(mgr.reload("inline_cfg"));
+        assertNotNull(mgr.getLastError());
+        assertTrue(mgr.getLastError().contains("inline text"));
+
+        // Shared Evaluator batch with 20 valid files amending one schema + 1 broken file
+        Path dir = tempDir.resolve("bulk");
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve("item_schema.pkl"), "name: String\nprice: Int(this > 0)\nenvTag: String = read(\"env:BATCH_TAG\")\n");
+        for (int i = 1; i <= 20; i++) {
+            Files.writeString(dir.resolve(String.format("item_%02d.pkl", i)),
+                    "amends \"item_schema.pkl\"\nname = \"Item " + i + "\"\nprice = " + (i * 10) + "\n");
+        }
+        Files.writeString(dir.resolve("item_bad.pkl"), "amends \"item_schema.pkl\"\nname = \"Bad\"\nprice = -5\n");
+
+        List<String> ids = mgr.loadDirectory("bulk", "b_", false, List.of("*_schema.pkl"), Map.of(), Map.of("BATCH_TAG", "v12"));
+        assertEquals(20, ids.size());
+        assertEquals("Item 20", mgr.getValue("b_item_20", "name"));
+        assertEquals("v12", mgr.getValue("b_item_01", "envTag"));
+        assertNotNull(mgr.getLastError());
+        assertTrue(mgr.getLastError().contains("b_item_bad"));
+    }
+
+    @Test
+    void enforcesSandboxRootDirNetworkBlockAndEvaluationTimeout(@TempDir Path tempDir) throws Exception {
+        Path serverRoot = tempDir.resolve("server");
+        Files.createDirectories(serverRoot);
+        Path outsideFile = tempDir.resolve("secret.pkl");
+        Files.writeString(outsideFile, "secret = \"nope\"\n");
+
+        PklConfig strict = new PklConfig(1L, true, false, 100L);
+        PklManager mgr = new PklManager(serverRoot, LOG, strict);
+
+        // 1. Path traversal outside server root is blocked
+        assertFalse(mgr.load("../secret.pkl", "escape"));
+        assertNotNull(mgr.getLastError());
+        assertTrue(mgr.getLastError().contains("outside server root"));
+
+        // 2. Pkl-level import outside rootDir is also blocked by Pkl SecurityManager
+        Files.writeString(serverRoot.resolve("evil_import.pkl"), "import \"../secret.pkl\" as s\nx = s.secret\n");
+        assertFalse(mgr.load("evil_import.pkl", "evil"));
+        assertNotNull(mgr.getLastError());
+
+        // 3. Network import is blocked when allowNetworkImports=false
+        Files.writeString(serverRoot.resolve("net_import.pkl"), "import \"https://example.com/remote.pkl\" as r\nx = r\n");
+        assertFalse(mgr.load("net_import.pkl", "net"));
+        assertNotNull(mgr.getLastError());
+
+        // 4. Infinite recursion aborts cleanly within timeout
+        Files.writeString(serverRoot.resolve("infinite.pkl"), "function spin(n) = spin(n + 1)\nval = spin(0)\n");
+        assertFalse(mgr.load("infinite.pkl", "inf"));
+        assertNotNull(mgr.getLastError());
+    }
+
+    @Test
+    void listenerCallbacksAndFileWatcherHotReloadWork(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("watched.pkl");
+        Files.writeString(file, "version = 1\n");
+
+        PklConfig fastWatch = new PklConfig(10L, true, false, 100L);
+        PklManager mgr = new PklManager(tempDir, LOG, fastWatch);
+
+        List<String> events = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch watchLatch = new CountDownLatch(1);
+        AtomicBoolean sawWatcherFlag = new AtomicBoolean(false);
+
+        mgr.setListener(new PklManager.PklListener() {
+            @Override
+            public void onLoad(PklManager.LoadedPkl entry) {
+                events.add("load:" + entry.id());
+            }
+
+            @Override
+            public void onReload(PklManager.LoadedPkl entry, boolean fromWatcher) {
+                events.add("reload:" + entry.id() + ":" + fromWatcher);
+                if (fromWatcher && "watched".equals(entry.id())) {
+                    sawWatcherFlag.set(true);
+                    watchLatch.countDown();
+                }
+            }
+
+            @Override
+            public void onError(String id, String error) {
+                events.add("error:" + id);
+            }
+        });
+
+        assertTrue(mgr.load("watched.pkl", "watched"));
+        assertEquals(1L, ((Number) mgr.getValue("watched", "version")).longValue());
+        assertTrue(events.contains("load:watched"));
+
+        try (PklFileWatcher watcher = new PklFileWatcher(mgr, LOG)) {
+            assertTrue(watcher.watch("watched"));
+            assertTrue(watcher.isWatching("watched"));
+
+            // Ensure filesystem mtime advances and modify the watched file
+            Thread.sleep(150);
+            Files.writeString(file, "version = 2\n");
+
+            assertTrue(watchLatch.await(5, TimeUnit.SECONDS), "Expected file watcher hot-reload within 5s");
+            assertTrue(sawWatcherFlag.get());
+            assertEquals(2L, ((Number) mgr.getValue("watched", "version")).longValue());
+            assertTrue(events.contains("reload:watched:true"));
+
+            assertTrue(watcher.unwatch("watched"));
+            assertFalse(watcher.isWatching("watched"));
+        }
     }
 }

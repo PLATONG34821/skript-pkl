@@ -3,13 +3,7 @@ plugins {
 }
 
 group = "io.github.platong34821"
-version = "1.1.0"
-
-java {
-    toolchain {
-        languageVersion.set(JavaLanguageVersion.of(27))
-    }
-}
+version = "1.2.0"
 
 repositories {
     mavenCentral()

@@ -1,0 +1,14 @@
+# skript-pkl configuration
+
+# Maximum time (in seconds) allowed to evaluate a single Pkl module.
+# Protects against accidental infinite loops in .pkl files. Set to 0 to disable.
+evaluation-timeout-seconds: 10
+
+# Restrict loading .pkl files (and their imports) to inside the server root directory.
+restrict-to-server-root: true
+
+# Allow .pkl files to import remote http(s):// or package:// modules/resources.
+allow-network-imports: false
+
+# Debounce delay (in milliseconds) before auto-reloading a watched .pkl file after saving.
+watch-debounce-ms: 250

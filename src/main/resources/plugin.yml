@@ -12,7 +12,7 @@ libraries:
 commands:
   skriptpkl:
     description: Manage and reload loaded Apple Pkl modules
-    usage: /skriptpkl <list|info|reload|unload> [id|all]
+    usage: /skriptpkl <list|info|reload|unload|watch|unwatch|config> [id|all]
     permission: skriptpkl.admin
     aliases: [skpkl]
 permissions:

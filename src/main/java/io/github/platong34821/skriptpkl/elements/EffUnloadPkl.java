@@ -48,13 +48,19 @@ public class EffUnloadPkl extends Effect {
 
     @Override
     protected void execute(Event event) {
+        SkriptPklPlugin plugin = SkriptPklPlugin.getInstance();
+        if (plugin == null) {
+            return;
+        }
         if (unloadAll) {
-            SkriptPklPlugin.getInstance().getPklManager().unloadAll();
+            plugin.getFileWatcher().unwatchAll();
+            plugin.getPklManager().unloadAll();
             return;
         }
         String id = idExpr != null ? idExpr.getSingle(event) : null;
         if (id != null && !id.isBlank()) {
-            SkriptPklPlugin.getInstance().getPklManager().unload(id);
+            plugin.getFileWatcher().unwatch(id);
+            plugin.getPklManager().unload(id);
         }
     }
 

@@ -29,12 +29,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
  * Evaluates and caches Apple Pkl modules in memory with fast dot-path lookup,
- * PklProject auto-discovery, external properties, directory loading, recursive traversal,
- * and native JSON/YAML/Pcf/Properties rendering.
+ * PklProject auto-discovery, external properties, environment variables, inline text evaluation,
+ * shared-Evaluator directory batch loading, sandboxed root/network/timeout controls,
+ * recursive traversal, lifecycle listeners, and native JSON/YAML/Pcf/Properties rendering.
  */
 public final class PklManager {
 
@@ -52,44 +54,135 @@ public final class PklManager {
         PROPERTIES
     }
 
+    public interface PklListener {
+        default void onLoad(LoadedPkl entry) {}
+        default void onReload(LoadedPkl entry, boolean fromWatcher) {}
+        default void onError(String id, String error) {}
+    }
+
     public record LoadedPkl(
             String id,
             Path sourcePath,
             Map<String, String> externalProperties,
+            Map<String, String> environmentVariables,
             Map<String, Object> root,
             PModule rawModule
     ) {}
 
     private static final Object MISSING = new Object();
 
+    private static final List<Pattern> LOCAL_ALLOWED_MODULES = List.of(
+            Pattern.compile("pkl:"),
+            Pattern.compile("repl:"),
+            Pattern.compile("file:"),
+            Pattern.compile("modulepath:")
+    );
+
+    private static final List<Pattern> LOCAL_ALLOWED_RESOURCES = List.of(
+            Pattern.compile("prop:"),
+            Pattern.compile("env:"),
+            Pattern.compile("file:"),
+            Pattern.compile("modulepath:")
+    );
+
     private final Path baseDir;
     private final Logger logger;
     private final Map<String, LoadedPkl> loaded = new ConcurrentHashMap<>();
+    private volatile PklConfig config;
+    private volatile PklListener listener;
     private volatile String lastError;
 
     public PklManager(Path baseDir, Logger logger) {
+        this(baseDir, logger, PklConfig.DEFAULT);
+    }
+
+    public PklManager(Path baseDir, Logger logger, PklConfig config) {
         this.baseDir = baseDir.toAbsolutePath().normalize();
         this.logger = logger;
+        this.config = config == null ? PklConfig.DEFAULT : config;
+    }
+
+    public PklConfig getConfig() {
+        return config;
+    }
+
+    public void setConfig(PklConfig config) {
+        this.config = config == null ? PklConfig.DEFAULT : config;
+    }
+
+    public void setListener(PklListener listener) {
+        this.listener = listener;
     }
 
     public boolean load(String rawPath, String id) {
-        return load(rawPath, id, Collections.emptyMap());
+        return load(rawPath, id, Collections.emptyMap(), Collections.emptyMap());
     }
 
     public boolean load(String rawPath, String id, Map<String, String> externalProperties) {
+        return load(rawPath, id, externalProperties, Collections.emptyMap());
+    }
+
+    public boolean load(
+            String rawPath,
+            String id,
+            Map<String, String> externalProperties,
+            Map<String, String> envVars
+    ) {
         if (rawPath == null || rawPath.isBlank()) {
-            recordError("Pkl file path cannot be blank.");
+            recordError(id, "Pkl file path cannot be blank.");
             return false;
         }
-        Path resolved = resolveFilePath(rawPath.trim());
+        Path resolved = resolveFilePath(rawPath.trim(), id);
         if (resolved == null) {
             return false;
         }
         String effectiveId = (id == null || id.isBlank()) ? defaultIdFor(resolved) : id.trim();
-        Map<String, String> propsCopy = externalProperties == null
-                ? Collections.emptyMap()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(externalProperties));
-        return loadResolved(resolved, effectiveId, propsCopy);
+        Map<String, String> propsCopy = copyImmutableMap(externalProperties);
+        Map<String, String> envCopy = copyImmutableMap(envVars);
+        return loadResolved(resolved, effectiveId, propsCopy, envCopy, false, false);
+    }
+
+    public boolean loadText(
+            String source,
+            String id,
+            Map<String, String> externalProperties,
+            Map<String, String> envVars
+    ) {
+        if (id == null || id.isBlank()) {
+            recordError(null, "Pkl id cannot be blank when loading inline text.");
+            return false;
+        }
+        if (source == null) {
+            recordError(id.trim(), "Pkl inline text cannot be null.");
+            return false;
+        }
+        String effectiveId = id.trim();
+        Map<String, String> propsCopy = copyImmutableMap(externalProperties);
+        Map<String, String> envCopy = copyImmutableMap(envVars);
+
+        ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(PklManager.class.getClassLoader());
+        try {
+            EvaluatorBuilder builder = createBuilder(null, propsCopy, envCopy);
+            try (Evaluator evaluator = builder.build()) {
+                PModule module = evaluator.evaluate(ModuleSource.text(source));
+                Map<String, Object> root = PklValueConverter.convertModule(module);
+                LoadedPkl entry = new LoadedPkl(effectiveId, null, propsCopy, envCopy, root, module);
+                loaded.put(effectiveId, entry);
+                lastError = null;
+                notifyLoad(entry);
+                return true;
+            }
+        } catch (PklException e) {
+            recordError(effectiveId, "Failed to evaluate inline Pkl '" + effectiveId + "': " + e.getMessage());
+            return false;
+        } catch (Throwable t) {
+            recordError(effectiveId, "Unexpected error loading inline Pkl '" + effectiveId + "': "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return false;
+        } finally {
+            Thread.currentThread().setContextClassLoader(prevTccl);
+        }
     }
 
     public List<String> loadDirectory(
@@ -99,16 +192,27 @@ public final class PklManager {
             List<String> excludePatterns,
             Map<String, String> externalProperties
     ) {
+        return loadDirectory(rawDir, prefix, recursive, excludePatterns, externalProperties, Collections.emptyMap());
+    }
+
+    public List<String> loadDirectory(
+            String rawDir,
+            String prefix,
+            boolean recursive,
+            List<String> excludePatterns,
+            Map<String, String> externalProperties,
+            Map<String, String> envVars
+    ) {
         if (rawDir == null || rawDir.isBlank()) {
-            recordError("Pkl directory path cannot be blank.");
+            recordError(null, "Pkl directory path cannot be blank.");
             return Collections.emptyList();
         }
-        Path dir = resolveFilePath(rawDir.trim());
+        Path dir = resolveFilePath(rawDir.trim(), null);
         if (dir == null) {
             return Collections.emptyList();
         }
         if (!Files.exists(dir) || !Files.isDirectory(dir)) {
-            recordError("Pkl directory not found: " + dir);
+            recordError(null, "Pkl directory not found: " + dir);
             return Collections.emptyList();
         }
 
@@ -117,9 +221,8 @@ public final class PklManager {
             return Collections.emptyList();
         }
         String safePrefix = prefix == null ? "" : prefix;
-        Map<String, String> propsCopy = externalProperties == null
-                ? Collections.emptyMap()
-                : Collections.unmodifiableMap(new LinkedHashMap<>(externalProperties));
+        Map<String, String> propsCopy = copyImmutableMap(externalProperties);
+        Map<String, String> envCopy = copyImmutableMap(envVars);
 
         List<Path> files;
         try (Stream<Path> stream = recursive ? Files.walk(dir) : Files.list(dir)) {
@@ -144,23 +247,62 @@ public final class PklManager {
                     .sorted(Comparator.comparing(p -> dir.relativize(p).toString()))
                     .toList();
         } catch (IOException e) {
-            recordError("Failed to scan Pkl directory '" + dir + "': " + e.getMessage());
+            recordError(null, "Failed to scan Pkl directory '" + dir + "': " + e.getMessage());
             return Collections.emptyList();
+        }
+
+        if (files.isEmpty()) {
+            this.lastError = null;
+            return Collections.emptyList();
+        }
+
+        // Group files by their discovered PklProject so each group reuses a single warm Evaluator.
+        Map<Path, List<Path>> byProject = new LinkedHashMap<>();
+        for (Path file : files) {
+            Path projectFile = findPklProject(file.getParent());
+            byProject.computeIfAbsent(projectFile, k -> new ArrayList<>()).add(file);
         }
 
         List<String> loadedIds = new ArrayList<>();
         List<String> errors = new ArrayList<>();
-        for (Path file : files) {
-            String relName = recursive
-                    ? stripPklExtension(dir.relativize(file).toString().replace('\\', '/'))
-                    : defaultIdFor(file);
-            String id = safePrefix + relName;
-            if (loadResolved(file, id, propsCopy)) {
-                loadedIds.add(id);
-            } else if (this.lastError != null) {
-                errors.add("[" + id + "] " + this.lastError);
+
+        ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(PklManager.class.getClassLoader());
+        try {
+            for (Map.Entry<Path, List<Path>> group : byProject.entrySet()) {
+                Path projectFile = group.getKey();
+                List<Path> groupFiles = group.getValue();
+                EvaluatorBuilder builder;
+                try {
+                    builder = createBuilder(projectFile, propsCopy, envCopy);
+                } catch (Throwable t) {
+                    String err = "Failed to initialize Pkl evaluator"
+                            + (projectFile != null ? " for project " + projectFile : "")
+                            + ": " + t.getMessage();
+                    recordError(null, err);
+                    errors.add(err);
+                    continue;
+                }
+
+                try (Evaluator evaluator = builder.build()) {
+                    for (Path file : groupFiles) {
+                        String relName = recursive
+                                ? stripPklExtension(dir.relativize(file).toString().replace('\\', '/'))
+                                : defaultIdFor(file);
+                        String id = safePrefix + relName;
+                        if (evaluateWith(evaluator, file, id, propsCopy, envCopy, false, false)) {
+                            loadedIds.add(id);
+                        } else if (this.lastError != null) {
+                            errors.add("[" + id + "] " + this.lastError);
+                        }
+                    }
+                }
             }
+        } finally {
+            Thread.currentThread().setContextClassLoader(prevTccl);
         }
+
+        Collections.sort(loadedIds);
         if (errors.isEmpty()) {
             this.lastError = null;
         } else {
@@ -170,23 +312,42 @@ public final class PklManager {
     }
 
     public boolean reload(String id) {
+        return reload(id, false);
+    }
+
+    public boolean reload(String id, boolean fromWatcher) {
         if (id == null || id.isBlank()) {
-            recordError("Pkl id cannot be blank.");
+            recordError(null, "Pkl id cannot be blank.");
             return false;
         }
         LoadedPkl existing = loaded.get(id.trim());
         if (existing == null) {
-            recordError("Pkl id '" + id + "' is not loaded.");
+            recordError(id.trim(), "Pkl id '" + id + "' is not loaded.");
             return false;
         }
-        return loadResolved(existing.sourcePath(), existing.id(), existing.externalProperties());
+        if (existing.sourcePath() == null) {
+            recordError(existing.id(), "Pkl id '" + existing.id() + "' was loaded from inline text and cannot be reloaded from disk.");
+            return false;
+        }
+        return loadResolved(
+                existing.sourcePath(),
+                existing.id(),
+                existing.externalProperties(),
+                existing.environmentVariables(),
+                true,
+                fromWatcher
+        );
     }
 
     public int reloadAll() {
         int success = 0;
         List<String> errors = new ArrayList<>();
         for (String id : new ArrayList<>(loaded.keySet())) {
-            if (reload(id)) {
+            LoadedPkl entry = loaded.get(id);
+            if (entry == null || entry.sourcePath() == null) {
+                continue;
+            }
+            if (reload(id, false)) {
                 success++;
             } else if (this.lastError != null) {
                 errors.add("[" + id + "] " + this.lastError);
@@ -419,12 +580,16 @@ public final class PklManager {
             return writer.toString();
         } catch (Exception e) {
             String loc = (path != null && !path.isBlank()) ? " at '" + path + "'" : "";
-            recordError("Failed to render Pkl '" + id + "'" + loc + " as " + format + ": " + e.getMessage());
+            recordError(id.trim(), "Failed to render Pkl '" + id + "'" + loc + " as " + format + ": " + e.getMessage());
             return null;
         }
     }
 
     public static Map<String, String> parseExternalProperties(String[] entries) {
+        return parseKeyValuePairs(entries);
+    }
+
+    public static Map<String, String> parseKeyValuePairs(String[] entries) {
         if (entries == null || entries.length == 0) {
             return Collections.emptyMap();
         }
@@ -447,9 +612,46 @@ public final class PklManager {
         return out;
     }
 
-    private boolean loadResolved(Path resolved, String id, Map<String, String> externalProperties) {
+    private EvaluatorBuilder createBuilder(
+            Path projectFile,
+            Map<String, String> externalProperties,
+            Map<String, String> envVars
+    ) {
+        PklConfig cfg = this.config;
+        EvaluatorBuilder builder = EvaluatorBuilder.preconfigured();
+        if (projectFile != null) {
+            Project project = Project.loadFromPath(projectFile);
+            builder.applyFromProject(project);
+        }
+        if (cfg.restrictToServerRoot()) {
+            builder.setRootDir(baseDir);
+        }
+        if (!cfg.allowNetworkImports()) {
+            builder.setAllowedModules(LOCAL_ALLOWED_MODULES);
+            builder.setAllowedResources(LOCAL_ALLOWED_RESOURCES);
+        }
+        if (cfg.evaluationTimeoutSeconds() > 0) {
+            builder.setTimeout(Duration.ofSeconds(cfg.evaluationTimeoutSeconds()));
+        }
+        if (externalProperties != null && !externalProperties.isEmpty()) {
+            builder.addExternalProperties(externalProperties);
+        }
+        if (envVars != null && !envVars.isEmpty()) {
+            builder.addEnvironmentVariables(envVars);
+        }
+        return builder;
+    }
+
+    private boolean loadResolved(
+            Path resolved,
+            String id,
+            Map<String, String> externalProperties,
+            Map<String, String> envVars,
+            boolean isReload,
+            boolean fromWatcher
+    ) {
         if (!Files.exists(resolved) || !Files.isRegularFile(resolved)) {
-            recordError("Pkl file not found: " + resolved);
+            recordError(id, "Pkl file not found: " + resolved);
             return false;
         }
 
@@ -457,31 +659,51 @@ public final class PklManager {
         ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
         Thread.currentThread().setContextClassLoader(PklManager.class.getClassLoader());
         try {
-            EvaluatorBuilder builder = EvaluatorBuilder.preconfigured();
             Path projectFile = findPklProject(resolved.getParent());
-            if (projectFile != null) {
-                Project project = Project.loadFromPath(projectFile);
-                builder.applyFromProject(project);
-            }
-            if (externalProperties != null && !externalProperties.isEmpty()) {
-                builder.addExternalProperties(externalProperties);
-            }
+            EvaluatorBuilder builder = createBuilder(projectFile, externalProperties, envVars);
             try (Evaluator evaluator = builder.build()) {
-                PModule module = evaluator.evaluate(ModuleSource.path(resolved));
-                Map<String, Object> root = PklValueConverter.convertModule(module);
-                loaded.put(id, new LoadedPkl(id, resolved, externalProperties, root, module));
-                lastError = null;
-                return true;
+                return evaluateWith(evaluator, resolved, id, externalProperties, envVars, isReload, fromWatcher);
             }
         } catch (PklException e) {
-            recordError("Failed to evaluate Pkl '" + id + "' (" + resolved.getFileName() + "): " + e.getMessage());
+            recordError(id, "Failed to evaluate Pkl '" + id + "' (" + resolved.getFileName() + "): " + e.getMessage());
             return false;
         } catch (Throwable t) {
-            recordError("Unexpected error loading Pkl '" + id + "' (" + resolved + "): "
+            recordError(id, "Unexpected error loading Pkl '" + id + "' (" + resolved + "): "
                     + t.getClass().getSimpleName() + ": " + t.getMessage());
             return false;
         } finally {
             Thread.currentThread().setContextClassLoader(prevTccl);
+        }
+    }
+
+    private boolean evaluateWith(
+            Evaluator evaluator,
+            Path resolved,
+            String id,
+            Map<String, String> externalProperties,
+            Map<String, String> envVars,
+            boolean isReload,
+            boolean fromWatcher
+    ) {
+        try {
+            PModule module = evaluator.evaluate(ModuleSource.path(resolved));
+            Map<String, Object> root = PklValueConverter.convertModule(module);
+            LoadedPkl entry = new LoadedPkl(id, resolved, externalProperties, envVars, root, module);
+            loaded.put(id, entry);
+            lastError = null;
+            if (isReload) {
+                notifyReload(entry, fromWatcher);
+            } else {
+                notifyLoad(entry);
+            }
+            return true;
+        } catch (PklException e) {
+            recordError(id, "Failed to evaluate Pkl '" + id + "' (" + resolved.getFileName() + "): " + e.getMessage());
+            return false;
+        } catch (Throwable t) {
+            recordError(id, "Unexpected error loading Pkl '" + id + "' (" + resolved + "): "
+                    + t.getClass().getSimpleName() + ": " + t.getMessage());
+            return false;
         }
     }
 
@@ -585,7 +807,7 @@ public final class PklManager {
             try {
                 matchers.add(FileSystems.getDefault().getPathMatcher(spec));
             } catch (IllegalArgumentException e) {
-                recordError("Invalid exclude pattern '" + pat + "': " + e.getMessage());
+                recordError(null, "Invalid exclude pattern '" + pat + "': " + e.getMessage());
                 return null;
             }
         }
@@ -621,26 +843,41 @@ public final class PklManager {
         return out;
     }
 
-    private Path resolveFilePath(String rawPath) {
+    private Path resolveFilePath(String rawPath, String id) {
         try {
             String normalizedSlashes = rawPath.replace('\\', '/');
             Path p = Path.of(normalizedSlashes);
+            Path candidate;
             if (p.isAbsolute() && Files.exists(p)) {
-                return p.normalize();
+                candidate = p.normalize();
+            } else {
+                String rel = normalizedSlashes;
+                while (rel.startsWith("/")) {
+                    rel = rel.substring(1);
+                }
+                Path fromBase = baseDir.resolve(rel).normalize();
+                if (Files.exists(fromBase) || !p.isAbsolute()) {
+                    candidate = fromBase;
+                } else {
+                    candidate = p.normalize();
+                }
             }
-            String rel = normalizedSlashes;
-            while (rel.startsWith("/")) {
-                rel = rel.substring(1);
+            if (config.restrictToServerRoot() && !candidate.startsWith(baseDir)) {
+                recordError(id, "Access denied (path is outside server root): " + candidate);
+                return null;
             }
-            Path fromBase = baseDir.resolve(rel).normalize();
-            if (Files.exists(fromBase) || !p.isAbsolute()) {
-                return fromBase;
-            }
-            return p.normalize();
+            return candidate;
         } catch (InvalidPathException e) {
-            recordError("Invalid Pkl path '" + rawPath + "': " + e.getMessage());
+            recordError(id, "Invalid Pkl path '" + rawPath + "': " + e.getMessage());
             return null;
         }
+    }
+
+    private static Map<String, String> copyImmutableMap(Map<String, String> map) {
+        if (map == null || map.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return Collections.unmodifiableMap(new LinkedHashMap<>(map));
     }
 
     public static String defaultIdFor(Path file) {
@@ -651,10 +888,28 @@ public final class PklManager {
         return name.endsWith(".pkl") ? name.substring(0, name.length() - 4) : name;
     }
 
-    private void recordError(String message) {
+    private void notifyLoad(LoadedPkl entry) {
+        PklListener l = this.listener;
+        if (l != null) {
+            l.onLoad(entry);
+        }
+    }
+
+    private void notifyReload(LoadedPkl entry, boolean fromWatcher) {
+        PklListener l = this.listener;
+        if (l != null) {
+            l.onReload(entry, fromWatcher);
+        }
+    }
+
+    private void recordError(String id, String message) {
         this.lastError = message;
         if (logger != null) {
             logger.warning(message);
+        }
+        PklListener l = this.listener;
+        if (l != null) {
+            l.onError(id, message);
         }
     }
 }

@@ -27,15 +27,16 @@ import java.util.Map;
 @Name("Load All Pkl From Directory")
 @Description({
         "Loads every .pkl file inside a directory (optionally recursively) with an optional ID prefix and glob exclusions.",
+        "Reuses a shared Pkl Evaluator per PklProject group for fast bulk loading.",
         "Each file is registered under '<prefix><filename>' (or relative path without .pkl when recursive).",
-        "Supports external properties and asynchronous evaluation."
+        "Supports external properties, environment variables, and asynchronous evaluation."
 })
 @Examples({
         "load all pkl from directory \"plugins/Skript/data\" excluding \"*_schema.pkl\"",
         "load all pkls from directory \"plugins/Skript/data/configs\" with prefix \"cfg_\" asynchronously",
-        "load all pkl from directory \"plugins/MyPlugin/configs\" recursively excluding \"*_schema.pkl\" and \"base.pkl\""
+        "load all pkl from directory \"plugins/MyPlugin/configs\" recursively excluding \"*_schema.pkl\" and \"base.pkl\" with env \"MODE=prod\""
 })
-@Since("1.1.0")
+@Since("1.1.0, 1.2.0 (shared evaluator and env variables)")
 public class EffLoadPklDirectory extends AsyncEffect {
 
     private record DirSnapshot(
@@ -43,14 +44,15 @@ public class EffLoadPklDirectory extends AsyncEffect {
             String dir,
             @Nullable String prefix,
             List<String> excludes,
-            Map<String, String> props
+            Map<String, String> props,
+            Map<String, String> envVars
     ) {}
 
     public static void register(SyntaxRegistry registry) {
         registry.register(SyntaxRegistry.EFFECT, SyntaxInfo.builder(EffLoadPklDirectory.class)
                 .supplier(EffLoadPklDirectory::new)
                 .addPattern(
-                        "load all pkl[s] from [the] directory %string% [recursive:recursively] [with prefix %-string%] [excluding %-strings%] [with propert(y|ies) %-strings%] [async:(async|asynchronously)]"
+                        "load all pkl[s] from [the] directory %string% [recursive:recursively] [with prefix %-string%] [excluding %-strings%] [with propert(y|ies) %-strings%] [with env[ironment] %-strings%] [async:(async|asynchronously)]"
                 )
                 .build());
     }
@@ -64,6 +66,7 @@ public class EffLoadPklDirectory extends AsyncEffect {
     private @Nullable Expression<String> prefixExpr;
     private @Nullable Expression<String> excludeExpr;
     private @Nullable Expression<String> propsExpr;
+    private @Nullable Expression<String> envExpr;
 
     @SuppressWarnings("unchecked")
     @Override
@@ -74,6 +77,7 @@ public class EffLoadPklDirectory extends AsyncEffect {
         this.prefixExpr = exprs.length > 1 ? (Expression<String>) exprs[1] : null;
         this.excludeExpr = exprs.length > 2 ? (Expression<String>) exprs[2] : null;
         this.propsExpr = exprs.length > 3 ? (Expression<String>) exprs[3] : null;
+        this.envExpr = exprs.length > 4 ? (Expression<String>) exprs[4] : null;
         if (this.async) {
             getParser().setHasDelayBefore(Kleenean.TRUE);
         }
@@ -86,7 +90,6 @@ public class EffLoadPklDirectory extends AsyncEffect {
         if (plugin == null) {
             return getNext();
         }
-        // Evaluate all Skript expressions on the calling (main) thread before handing off to async worker.
         DirSnapshot snapshot = capture(plugin.getPklManager(), event);
         if (!async) {
             debug(event, true);
@@ -125,9 +128,12 @@ public class EffLoadPklDirectory extends AsyncEffect {
                 ? new ArrayList<>(Arrays.asList(excludeExpr.getArray(event)))
                 : Collections.emptyList();
         Map<String, String> props = propsExpr != null
-                ? PklManager.parseExternalProperties(propsExpr.getArray(event))
+                ? PklManager.parseKeyValuePairs(propsExpr.getArray(event))
                 : Collections.emptyMap();
-        return new DirSnapshot(manager, dir, prefix, excludes, props);
+        Map<String, String> envVars = envExpr != null
+                ? PklManager.parseKeyValuePairs(envExpr.getArray(event))
+                : Collections.emptyMap();
+        return new DirSnapshot(manager, dir, prefix, excludes, props, envVars);
     }
 
     private void executeSnapshot(@Nullable DirSnapshot snapshot) {
@@ -139,7 +145,8 @@ public class EffLoadPklDirectory extends AsyncEffect {
                 snapshot.prefix(),
                 recursive,
                 snapshot.excludes(),
-                snapshot.props()
+                snapshot.props(),
+                snapshot.envVars()
         );
     }
 
@@ -150,6 +157,7 @@ public class EffLoadPklDirectory extends AsyncEffect {
                 + (prefixExpr != null ? " with prefix " + prefixExpr.toString(event, debug) : "")
                 + (excludeExpr != null ? " excluding " + excludeExpr.toString(event, debug) : "")
                 + (propsExpr != null ? " with properties " + propsExpr.toString(event, debug) : "")
+                + (envExpr != null ? " with env " + envExpr.toString(event, debug) : "")
                 + (async ? " asynchronously" : "");
     }
 }

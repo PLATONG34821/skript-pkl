@@ -1,8 +1,22 @@
-# skript-pkl
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.png">
+    <img alt="skript-pkl" src="assets/logo.png" width="280">
+  </picture>
+</p>
 
-Apple [Pkl](https://pkl-lang.org/) configuration addon for Skript.
+<p align="center">
+  <a href="https://github.com/PLATONG34821/skript-pkl/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/PLATONG34821/skript-pkl/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/PLATONG34821/skript-pkl/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/PLATONG34821/skript-pkl"></a>
+  <a href="https://github.com/PLATONG34821/skript-pkl/wiki"><img alt="Wiki" src="https://img.shields.io/badge/docs-wiki-green"></a>
+</p>
 
-See the [Wiki](https://github.com/PLATONG34821/skript-pkl/wiki) for full documentation.
+<p align="center">
+  Apple <a href="https://pkl-lang.org/">Pkl</a> configuration addon for Skript.
+</p>
+
+---
 
 ## Example
 
@@ -23,22 +37,26 @@ items {
 ```skript
 on load:
     load pkl "plugins/Skript/data/shop.pkl" as "shop"
+    watch pkl "shop"
+
+on pkl reload of "shop":
     set {_name} to pkl value "items.sword.name" from "shop"
-    set {_price} to pkl value "items.sword.price" from "shop"
-    loop pkl keys "items" from "shop":
-        send "%loop-value%" to console
+    send "Shop reloaded! Featured: %{_name}%" to console
 ```
 
 ## Syntax
 
 ### Effects
 ```skript
-load pkl "plugins/Skript/data/shop.pkl" as "shop"
-load pkl "plugins/Skript/data/shop.pkl" as "shop" with properties "env=prod" and "mult=1.5"
-load pkl "plugins/Skript/data/shop.pkl" as "shop" asynchronously
+load pkl "plugins/Skript/data/shop.pkl" as "shop" [with properties "env=prod"] [with env "MODE=live"] [asynchronously]
+load pkl text "price = 100" as "inline_cfg"
 reload pkl "shop" [asynchronously]
 
 load all pkl from directory "plugins/Skript/data/configs" [recursively] [with prefix "cfg_"] [excluding "*_schema.pkl"] [asynchronously]
+
+watch pkl "shop"
+unwatch pkl "shop"
+unwatch all watched pkls
 
 unload pkl "shop"
 unload all loaded pkls
@@ -69,12 +87,24 @@ pkl "shop" is [not] empty
 pkl (path|node|list|map) "items.sword.tags" in "shop" is [not] empty
 ```
 
+### Events
+```skript
+on pkl load [of "shop"]:
+on pkl reload [of "shop"]:
+on pkl error [of "shop"]:
+```
+
 ## Commands
 - `/skriptpkl list` — list loaded modules
-- `/skriptpkl info <id>` — show source path, keys, and external properties
+- `/skriptpkl info <id>` — show source path, watch status, keys, and properties
 - `/skriptpkl reload <id|all>` — reload from disk
 - `/skriptpkl unload <id|all>` — unload from memory
+- `/skriptpkl watch <id>` / `unwatch <id|all>` — toggle auto hot-reload
+- `/skriptpkl config` — reload `config.yml`
 - Alias: `/skpkl`
+
+## Documentation
+See the [Wiki](https://github.com/PLATONG34821/skript-pkl/wiki) for full documentation, recipes, and troubleshooting.
 
 ## Build
 ```bash
