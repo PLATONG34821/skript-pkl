@@ -15,6 +15,13 @@
 </p>
 
 <p align="center">
+  <a href="https://forums.skunity.com/resources/skript-pkl.1923/"><img alt="Download on skUnity" src="https://img.shields.io/badge/download-skUnity-de2121"></a>
+  <a href="https://www.spigotmc.org/resources/skript-pkl.141877/"><img alt="Download on SpigotMC" src="https://img.shields.io/badge/download-SpigotMC-ed8106?logo=spigotmc&logoColor=white"></a>
+  <a href="https://modrinth.com/plugin/skript-pkl"><img alt="Download on Modrinth" src="https://img.shields.io/badge/download-Modrinth-00af5c?logo=modrinth&logoColor=white"></a>
+  <a href="https://hangar.papermc.io/PLATONG34821/skript-pkl"><img alt="Download on Hangar" src="https://img.shields.io/badge/download-Hangar-004ee9"></a>
+</p>
+
+<p align="center">
   Apple <a href="https://pkl-lang.org/">Pkl</a> configuration addon for Skript.
 </p>
 
