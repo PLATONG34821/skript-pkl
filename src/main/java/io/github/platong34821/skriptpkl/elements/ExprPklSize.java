@@ -58,6 +58,9 @@ public class ExprPklSize extends SimpleExpression<Long> {
             return null;
         }
         String path = pathExpr != null ? pathExpr.getSingle(event) : null;
+        if (pathExpr != null && path == null) {
+            return null; // an unset path is not the whole module
+        }
         Long size = SkriptPklPlugin.getInstance().getPklManager().getSize(id, path);
         return size != null ? new Long[]{size} : null;
     }

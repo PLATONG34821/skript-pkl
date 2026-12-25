@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -22,57 +23,34 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 /**
- * Watches loaded .pkl files on disk and triggers debounced hot-reloads in {@link PklManager}.
+ * Watches .pkl files on disk and triggers debounced hot-reloads in {@link PklManager}.
  * Uses native {@link WatchService} on Linux/Windows and fast mtime/size polling on macOS
  * (where JDK's WatchService defaults to a 10-second polling loop).
  */
 public final class PklFileWatcher implements Closeable {
 
+    /**
+     * How often the files are compared with what was last evaluated where native watching is used.
+     * That finds changes the system did not report, such as those in a folder that was deleted and created again.
+     */
+    private static final long BACKUP_CHECK_MS = 5_000L;
+
     private static final class WatchedTarget {
         final String id;
         final Path file;
-        volatile long lastModifiedNanos;
-        volatile long lastSize;
+        volatile FileState seen;
+        volatile boolean reportedEmpty;
 
-        WatchedTarget(String id, Path file) {
+        WatchedTarget(String id, PklManager.WatchableFile file) {
             this.id = id;
-            this.file = file;
-            refreshFingerprint();
-        }
-
-        boolean hasChanged() {
-            if (!Files.isRegularFile(file)) {
-                return false;
-            }
-            try {
-                long mtime = Files.getLastModifiedTime(file).to(TimeUnit.NANOSECONDS);
-                long size = Files.size(file);
-                if (mtime != lastModifiedNanos || size != lastSize) {
-                    lastModifiedNanos = mtime;
-                    lastSize = size;
-                    return true;
-                }
-            } catch (IOException ignored) {
-                // File may be mid-write during atomic rename; retry next cycle.
-            }
-            return false;
-        }
-
-        void refreshFingerprint() {
-            try {
-                if (Files.isRegularFile(file)) {
-                    this.lastModifiedNanos = Files.getLastModifiedTime(file).to(TimeUnit.NANOSECONDS);
-                    this.lastSize = Files.size(file);
-                }
-            } catch (IOException ignored) {
-                this.lastModifiedNanos = -1L;
-                this.lastSize = -1L;
-            }
+            this.file = file.path();
+            this.seen = file.lastEvaluated();
         }
     }
 
     private final PklManager manager;
     private final Logger logger;
+    private final Executor mainThread;
     private final boolean useFastPolling;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -85,8 +63,14 @@ public final class PklFileWatcher implements Closeable {
     private final Thread watcherThread;
 
     public PklFileWatcher(PklManager manager, Logger logger) {
+        this(manager, logger, Runnable::run);
+    }
+
+    /** @param mainThread runs the code that hands the result of a reload over to scripts */
+    public PklFileWatcher(PklManager manager, Logger logger, Executor mainThread) {
         this.manager = manager;
         this.logger = logger;
+        this.mainThread = mainThread;
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         this.useFastPolling = os.contains("mac");
 
@@ -114,49 +98,49 @@ public final class PklFileWatcher implements Closeable {
         this.watchService = ws;
         this.watcherThread = wt;
 
-        if (this.watchService == null) {
-            long pollMs = Math.max(150L, manager.getConfig().watchDebounceMs());
-            this.scheduler.scheduleWithFixedDelay(this::pollWatchedFiles, pollMs, pollMs, TimeUnit.MILLISECONDS);
-        }
+        long pollMs = watchService != null ? BACKUP_CHECK_MS : Math.max(150L, manager.getConfig().watchDebounceMs());
+        this.scheduler.scheduleWithFixedDelay(this::checkWatchedFiles, pollMs, pollMs, TimeUnit.MILLISECONDS);
     }
 
-    public boolean watch(String id) {
+    /**
+     * Watches the file {@code id} was last loaded from. That load may have failed, or the file may not exist yet:
+     * the id is then loaded as soon as the file is in order.
+     */
+    public synchronized boolean watch(String id) {
         if (closed.get() || id == null || id.isBlank()) {
             return false;
         }
         String key = id.trim();
-        PklManager.LoadedPkl entry = manager.getLoaded(key);
-        if (entry == null || entry.sourcePath() == null) {
+        PklManager.WatchableFile file = manager.getWatchableFile(key);
+        if (file == null || file.path().getParent() == null) {
             return false;
         }
-        Path file = entry.sourcePath().toAbsolutePath().normalize();
-        Path parent = file.getParent();
-        if (parent == null || !Files.isDirectory(parent)) {
-            return false;
+        WatchedTarget current = watchedById.get(key);
+        if (current != null && current.file.equals(file.path())) {
+            current.seen = file.lastEvaluated();
+            return true;
         }
-
-        if (watchService != null) {
-            dirWatchKeys.computeIfAbsent(parent, dir -> {
-                try {
-                    return dir.register(
-                            watchService,
-                            StandardWatchEventKinds.ENTRY_CREATE,
-                            StandardWatchEventKinds.ENTRY_MODIFY
-                    );
-                } catch (IOException e) {
-                    if (logger != null) {
-                        logger.warning("Failed to watch directory " + dir + ": " + e.getMessage());
-                    }
-                    return null;
-                }
-            });
-        }
-
+        unwatch(key);
         watchedById.put(key, new WatchedTarget(key, file));
+        try {
+            watchFolder(file.path().getParent());
+        } catch (IOException e) {
+            if (logger != null) {
+                logger.warning("Failed to watch directory " + file.path().getParent() + ", checking it every "
+                        + BACKUP_CHECK_MS / 1000 + " seconds instead: " + e.getMessage());
+            }
+        }
         return true;
     }
 
-    public boolean unwatch(String id) {
+    /** Keeps up with a watched id that has just been loaded or reloaded, possibly from another file than before. */
+    public synchronized void onEvaluated(String id) {
+        if (isWatching(id) && !watch(id)) { // it is inline text now
+            unwatch(id);
+        }
+    }
+
+    public synchronized boolean unwatch(String id) {
         if (id == null || id.isBlank()) {
             return false;
         }
@@ -168,9 +152,9 @@ public final class PklFileWatcher implements Closeable {
         }
         if (removed != null && watchService != null) {
             Path parent = removed.file.getParent();
-            boolean stillNeeded = parent != null && watchedById.values().stream()
+            boolean stillNeeded = watchedById.values().stream()
                     .anyMatch(t -> parent.equals(t.file.getParent()));
-            if (!stillNeeded && parent != null) {
+            if (!stillNeeded) {
                 WatchKey wk = dirWatchKeys.remove(parent);
                 if (wk != null) {
                     wk.cancel();
@@ -194,13 +178,35 @@ public final class PklFileWatcher implements Closeable {
         return Collections.unmodifiableSet(watchedById.keySet());
     }
 
-    private void pollWatchedFiles() {
-        if (closed.get() || watchedById.isEmpty()) {
+    /** Asks the system for changes in a folder. Asking again only matters if the folder has been replaced. */
+    private void watchFolder(Path folder) throws IOException {
+        if (watchService == null || !Files.isDirectory(folder)) {
             return;
         }
+        WatchKey key = folder.register(
+                watchService,
+                StandardWatchEventKinds.ENTRY_CREATE,
+                StandardWatchEventKinds.ENTRY_MODIFY
+        );
+        WatchKey previous = dirWatchKeys.put(folder, key);
+        if (previous != null && previous != key) {
+            previous.cancel();
+        }
+    }
+
+    private void checkWatchedFiles() {
+        for (Path folder : watchedById.values().stream().map(t -> t.file.getParent()).distinct().toList()) {
+            try {
+                watchFolder(folder);
+            } catch (IOException ignored) {
+                // The comparison below works without it.
+            }
+        }
         for (WatchedTarget target : watchedById.values()) {
-            if (target.hasChanged()) {
-                scheduleReload(target.id);
+            FileState now = FileState.of(target.file);
+            if (now != null && !now.equals(target.seen)) {
+                target.seen = now;
+                scheduleReload(target);
             }
         }
     }
@@ -215,54 +221,62 @@ public final class PklFileWatcher implements Closeable {
             }
             Path dir = (Path) key.watchable();
             for (WatchEvent<?> event : key.pollEvents()) {
-                if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
-                    continue;
-                }
-                Object ctx = event.context();
-                if (!(ctx instanceof Path relName)) {
+                if (!(event.context() instanceof Path relName)) { // OVERFLOW: the next check finds what was missed
                     continue;
                 }
                 Path changedFile = dir.resolve(relName).toAbsolutePath().normalize();
                 for (WatchedTarget target : watchedById.values()) {
                     if (target.file.equals(changedFile)) {
-                        scheduleReload(target.id);
+                        scheduleReload(target);
                     }
                 }
             }
             if (!key.reset()) {
-                dirWatchKeys.remove(dir);
+                dirWatchKeys.remove(dir, key);
             }
         }
     }
 
-    private void scheduleReload(String id) {
+    private void scheduleReload(WatchedTarget target) {
         if (closed.get()) {
             return;
         }
-        long debounceMs = manager.getConfig().watchDebounceMs();
-        ScheduledFuture<?> prev = pendingReloads.get(id);
-        if (prev != null) {
-            prev.cancel(false);
+        ScheduledFuture<?> next = scheduler.schedule(
+                () -> reload(target), manager.getConfig().watchDebounceMs(), TimeUnit.MILLISECONDS);
+        ScheduledFuture<?> previous = pendingReloads.put(target.id, next);
+        if (previous != null) {
+            previous.cancel(false);
         }
-        ScheduledFuture<?> next = scheduler.schedule(() -> {
-            pendingReloads.remove(id);
-            if (closed.get() || !watchedById.containsKey(id)) {
-                return;
+    }
+
+    private void reload(WatchedTarget target) {
+        String id = target.id;
+        if (closed.get() || watchedById.get(id) != target) {
+            return;
+        }
+        if (manager.getWatchableFile(id) == null) { // unloaded in the meantime
+            unwatch(id);
+            return;
+        }
+        // Read before evaluating, so that a save during the evaluation counts as the next change.
+        target.seen = FileState.of(target.file);
+        if (target.seen == null) {
+            return;
+        }
+        if (target.seen.size() == 0) { // an upload has emptied the file and not filled it again yet
+            if (!target.reportedEmpty && logger != null) {
+                logger.info("Watched Pkl '" + id + "' is empty right now. Keeping its last values until the file has content.");
             }
-            if (!manager.isLoaded(id)) {
-                unwatch(id);
-                return;
-            }
-            boolean ok = manager.reload(id, true);
-            WatchedTarget t = watchedById.get(id);
-            if (t != null) {
-                t.refreshFingerprint();
-            }
-            if (ok && logger != null) {
-                logger.info("Auto-reloaded watched Pkl '" + id + "'.");
-            }
-        }, debounceMs, TimeUnit.MILLISECONDS);
-        pendingReloads.put(id, next);
+            target.reportedEmpty = true;
+            return;
+        }
+        target.reportedEmpty = false;
+
+        String error = manager.runDetached(() -> manager.reloadWatched(id, target.file));
+        mainThread.execute(() -> manager.setLastError(error));
+        if (error == null && manager.isLoaded(id) && logger != null) {
+            logger.info("Auto-reloaded watched Pkl '" + id + "'.");
+        }
     }
 
     @Override

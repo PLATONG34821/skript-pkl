@@ -18,14 +18,15 @@ import org.skriptlang.skript.util.Priority;
 @Name("Watch / Unwatch Pkl")
 @Description({
         "Enables or disables automatic hot-reloading when a loaded .pkl file changes on disk.",
-        "When a watched file is modified and saved, skript-pkl automatically reloads it and fires 'on pkl reload' (or 'on pkl error' if invalid)."
+        "When a watched file is modified and saved, skript-pkl automatically reloads it and fires 'on pkl reload' (or 'on pkl error' if invalid).",
+        "Also works right after a load that failed: the file is then loaded as soon as it has been fixed."
 })
 @Examples({
         "watch pkl \"shop\"",
         "unwatch pkl \"shop\"",
         "unwatch all watched pkls"
 })
-@Since("1.2.0")
+@Since("1.2.0, 1.3.0 (files that failed to load)")
 public class EffWatchPkl extends Effect {
 
     public static void register(SyntaxRegistry registry) {
@@ -62,13 +63,12 @@ public class EffWatchPkl extends Effect {
             return;
         }
         String id = idExpr != null ? idExpr.getSingle(event) : null;
-        if (id == null || id.isBlank()) {
-            return;
-        }
-        if (mode == 1) {
-            plugin.getFileWatcher().watch(id);
-        } else {
+        if (mode == 2) {
             plugin.getFileWatcher().unwatch(id);
+        } else if (id == null || id.isBlank()) {
+            plugin.getPklManager().recordError(null, "Cannot watch Pkl: the id is blank or not set.");
+        } else if (!plugin.getFileWatcher().watch(id)) {
+            plugin.getPklManager().recordError(id, "Cannot watch Pkl '" + id.trim() + "': it was not loaded from a file.");
         }
     }
 

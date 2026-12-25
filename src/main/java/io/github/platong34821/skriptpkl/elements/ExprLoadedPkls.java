@@ -23,7 +23,7 @@ import java.util.List;
 @Description("Returns the sorted list of IDs for all currently loaded Apple Pkl modules.")
 @Examples({
         "loop all loaded pkls:",
-        "    broadcast \"%loop-value%\""
+        "    broadcast loop-value"
 })
 @Since("1.0.0")
 public class ExprLoadedPkls extends SimpleExpression<String> {

@@ -20,11 +20,13 @@ import org.skriptlang.skript.registration.SyntaxRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 @Name("Pkl Value / List")
 @Description({
         "Reads a single scalar value or a list (Listing/List/Set) from a loaded Apple Pkl module by dot-path.",
-        "Supports nested list indexing (e.g. 'items.0.name'), quoted dotted keys, and automatically converts Pkl Durations into Skript Timespans."
+        "Supports nested list indexing (e.g. 'items.0.name'), quoted dotted keys, and automatically converts Pkl Durations into Skript Timespans.",
+        "Objects inside a list are returned as text. Loop 'pkl nodes' of the list to read their fields."
 })
 @Examples({
         "set {_name} to pkl value \"items.sword.name\" from \"shop\"",
@@ -85,7 +87,11 @@ public class ExprPklValue extends SimpleExpression<Object> {
 
     private static Object adaptForSkript(Object value) {
         if (value instanceof Duration javaDuration) {
-            return Timespan.fromDuration(javaDuration);
+            // Skript has no negative timespans.
+            return Timespan.fromDuration(javaDuration.isNegative() ? Duration.ZERO : javaDuration);
+        }
+        if (value instanceof Map<?, ?> || value instanceof List<?>) {
+            return value.toString(); // a variable cannot hold the object itself and would stay empty
         }
         return value;
     }

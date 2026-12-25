@@ -60,7 +60,8 @@ public class CondPklEmpty extends Condition {
     public boolean check(Event event) {
         String id = idExpr.getSingle(event);
         String path = pathExpr != null ? pathExpr.getSingle(event) : null;
-        boolean empty = id == null || SkriptPklPlugin.getInstance().getPklManager().isEmpty(id, path);
+        boolean unsetPath = pathExpr != null && path == null;
+        boolean empty = id == null || unsetPath || SkriptPklPlugin.getInstance().getPklManager().isEmpty(id, path);
         return isNegated() != empty;
     }
 
