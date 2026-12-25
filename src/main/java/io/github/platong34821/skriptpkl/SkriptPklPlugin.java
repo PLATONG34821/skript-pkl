@@ -1,6 +1,7 @@
 package io.github.platong34821.skriptpkl;
 
 import ch.njol.skript.Skript;
+import ch.njol.skript.lang.parser.ParserInstance;
 import io.github.platong34821.skriptpkl.elements.CondPklEmpty;
 import io.github.platong34821.skriptpkl.elements.CondPklLoaded;
 import io.github.platong34821.skriptpkl.elements.CondPklPathExists;
@@ -26,17 +27,21 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.event.Event;
+import org.bukkit.plugin.IllegalPluginAccessException;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.skriptlang.skript.addon.SkriptAddon;
 import org.skriptlang.skript.registration.SyntaxRegistry;
 
+import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.TreeSet;
 
 public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
 
@@ -63,24 +68,28 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
         saveDefaultConfig();
         PklConfig pklConfig = loadPklConfig();
 
-        Path serverRoot = getServer().getWorldContainer().toPath().toAbsolutePath().normalize();
+        // The folder the server was started in. The world container is a different one with --world-container.
+        Path serverRoot = Path.of("").toAbsolutePath().normalize();
         this.pklManager = new PklManager(serverRoot, getLogger(), pklConfig);
-        this.fileWatcher = new PklFileWatcher(this.pklManager, getLogger());
+        PklFileWatcher watcher = new PklFileWatcher(this.pklManager, getLogger(), this::runNextTick);
+        this.fileWatcher = watcher;
 
         this.pklManager.setListener(new PklManager.PklListener() {
             @Override
             public void onLoad(PklManager.LoadedPkl entry) {
-                dispatchEvent(new PklLoadEvent(entry.id(), entry.sourcePath()));
+                watcher.onEvaluated(entry.id());
+                dispatchEvent(new PklLoadEvent(entry.id(), entry.sourcePath()), null);
             }
 
             @Override
             public void onReload(PklManager.LoadedPkl entry, boolean fromWatcher) {
-                dispatchEvent(new PklReloadEvent(entry.id(), entry.sourcePath(), fromWatcher));
+                watcher.onEvaluated(entry.id());
+                dispatchEvent(new PklReloadEvent(entry.id(), entry.sourcePath(), fromWatcher), null);
             }
 
             @Override
             public void onError(String id, String error) {
-                dispatchEvent(new PklErrorEvent(id, error));
+                dispatchEvent(new PklErrorEvent(id, error), error);
             }
         });
 
@@ -133,25 +142,29 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
     private PklConfig loadPklConfig() {
         reloadConfig();
         return new PklConfig(
-                getConfig().getLong("evaluation-timeout-seconds", 10L),
+                getConfig().getDouble("evaluation-timeout-seconds", 10),
                 getConfig().getBoolean("restrict-to-server-root", true),
                 getConfig().getBoolean("allow-network-imports", false),
                 getConfig().getLong("watch-debounce-ms", 250L)
         );
     }
 
-    private void dispatchEvent(Event event) {
-        if (!isEnabled()) {
-            return;
-        }
-        if (getServer().isPrimaryThread()) {
-            getServer().getPluginManager().callEvent(event);
+    /** Calls an event on the main thread. The triggers it runs see {@code error} as the last Pkl error. */
+    private void dispatchEvent(Event event, @Nullable String error) {
+        Runnable call = () -> pklManager.withLastError(error, () -> getServer().getPluginManager().callEvent(event));
+        // While scripts are being loaded, "on load" runs before the triggers below it exist.
+        if (isEnabled() && getServer().isPrimaryThread() && !ParserInstance.get().isActive()) {
+            call.run();
         } else {
-            getServer().getGlobalRegionScheduler().execute(this, () -> {
-                if (isEnabled()) {
-                    getServer().getPluginManager().callEvent(event);
-                }
-            });
+            runNextTick(call);
+        }
+    }
+
+    private void runNextTick(Runnable task) {
+        try {
+            getServer().getScheduler().runTask(this, task);
+        } catch (IllegalPluginAccessException ignored) {
+            // The plugin has been disabled, nobody is waiting for this any more.
         }
     }
 
@@ -159,13 +172,14 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command,
                              @NotNull String label, @NotNull String[] args) {
         if (args.length == 0 || args[0].equalsIgnoreCase("list")) {
-            var ids = new ArrayList<>(pklManager.getLoadedIds());
-            Collections.sort(ids);
+            var ids = new TreeSet<>(pklManager.getLoadedIds());
+            int loadedCount = ids.size();
+            ids.addAll(fileWatcher.getWatchedIds()); // a watched file can still be waiting for its first good load
             if (ids.isEmpty()) {
                 sender.sendMessage(Component.text("[skript-pkl] No Pkl modules currently loaded.", NamedTextColor.GRAY));
                 return true;
             }
-            sender.sendMessage(Component.text("[skript-pkl] Loaded Pkl modules (" + ids.size() + "):", NamedTextColor.AQUA));
+            sender.sendMessage(Component.text("[skript-pkl] Loaded Pkl modules (" + loadedCount + "):", NamedTextColor.AQUA));
             for (String id : ids) {
                 PklManager.LoadedPkl entry = pklManager.getLoaded(id);
                 if (entry != null) {
@@ -175,20 +189,26 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
                             " - " + id + " (" + entry.root().size() + " keys)" + watchTag + " -> " + src,
                             NamedTextColor.WHITE
                     ));
+                } else {
+                    sender.sendMessage(Component.text(
+                            " - " + id + " (not loaded, waiting for its file to be fixed) [watching]",
+                            NamedTextColor.YELLOW
+                    ));
                 }
             }
             return true;
         }
 
         String sub = args[0].toLowerCase(Locale.ROOT);
+        String id = joinId(args);
         if (sub.equals("info")) {
             if (args.length < 2) {
                 sender.sendMessage(Component.text("Usage: /" + label + " info <id>", NamedTextColor.RED));
                 return true;
             }
-            PklManager.LoadedPkl entry = pklManager.getLoaded(args[1]);
+            PklManager.LoadedPkl entry = pklManager.getLoaded(id);
             if (entry == null) {
-                sender.sendMessage(Component.text("[skript-pkl] Pkl '" + args[1] + "' is not loaded.", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text("[skript-pkl] Pkl '" + id + "' is not loaded.", NamedTextColor.YELLOW));
                 return true;
             }
             String src = entry.sourcePath() != null ? entry.sourcePath().toString() : "(inline text)";
@@ -206,7 +226,7 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
         }
 
         if (sub.equals("reload")) {
-            if (args.length < 2 || args[1].equalsIgnoreCase("all")) {
+            if (args.length < 2 || id.equalsIgnoreCase("all")) {
                 int total = (int) pklManager.getLoadedIds().stream()
                         .map(pklManager::getLoaded)
                         .filter(e -> e != null && e.sourcePath() != null)
@@ -219,7 +239,6 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
                 }
                 return true;
             }
-            String id = args[1];
             if (pklManager.reload(id)) {
                 sender.sendMessage(Component.text("[skript-pkl] Reloaded Pkl '" + id + "'.", NamedTextColor.GREEN));
             } else {
@@ -233,14 +252,13 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
                 sender.sendMessage(Component.text("Usage: /" + label + " unload <id|all>", NamedTextColor.RED));
                 return true;
             }
-            if (args[1].equalsIgnoreCase("all")) {
+            if (id.equalsIgnoreCase("all")) {
                 int count = pklManager.getLoadedIds().size();
                 fileWatcher.unwatchAll();
                 pklManager.unloadAll();
                 sender.sendMessage(Component.text("[skript-pkl] Unloaded " + count + " Pkl module(s).", NamedTextColor.GREEN));
                 return true;
             }
-            String id = args[1];
             fileWatcher.unwatch(id);
             if (pklManager.unload(id)) {
                 sender.sendMessage(Component.text("[skript-pkl] Unloaded Pkl '" + id + "'.", NamedTextColor.GREEN));
@@ -255,11 +273,10 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
                 sender.sendMessage(Component.text("Usage: /" + label + " watch <id>", NamedTextColor.RED));
                 return true;
             }
-            String id = args[1];
             if (fileWatcher.watch(id)) {
                 sender.sendMessage(Component.text("[skript-pkl] Watching Pkl '" + id + "' for changes.", NamedTextColor.GREEN));
             } else {
-                sender.sendMessage(Component.text("[skript-pkl] Cannot watch '" + id + "' (must be a loaded file-backed Pkl).", NamedTextColor.YELLOW));
+                sender.sendMessage(Component.text("[skript-pkl] Cannot watch Pkl '" + id + "': it was not loaded from a file.", NamedTextColor.YELLOW));
             }
             return true;
         }
@@ -269,13 +286,12 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
                 sender.sendMessage(Component.text("Usage: /" + label + " unwatch <id|all>", NamedTextColor.RED));
                 return true;
             }
-            if (args[1].equalsIgnoreCase("all")) {
+            if (id.equalsIgnoreCase("all")) {
                 int count = fileWatcher.getWatchedIds().size();
                 fileWatcher.unwatchAll();
                 sender.sendMessage(Component.text("[skript-pkl] Stopped watching " + count + " Pkl module(s).", NamedTextColor.GREEN));
                 return true;
             }
-            String id = args[1];
             if (fileWatcher.unwatch(id)) {
                 sender.sendMessage(Component.text("[skript-pkl] Stopped watching Pkl '" + id + "'.", NamedTextColor.GREEN));
             } else {
@@ -288,7 +304,8 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
             PklConfig updated = loadPklConfig();
             pklManager.setConfig(updated);
             sender.sendMessage(Component.text(
-                    "[skript-pkl] Config reloaded (timeout=" + updated.evaluationTimeoutSeconds()
+                    "[skript-pkl] Config reloaded (timeout="
+                            + BigDecimal.valueOf(updated.evaluationTimeoutSeconds()).stripTrailingZeros().toPlainString()
                             + "s, restrictRoot=" + updated.restrictToServerRoot()
                             + ", allowNetwork=" + updated.allowNetworkImports()
                             + ", watchDebounce=" + updated.watchDebounceMs() + "ms).",
@@ -307,29 +324,41 @@ public final class SkriptPklPlugin extends JavaPlugin implements TabExecutor {
         if (args.length == 1) {
             return filterPrefix(List.of("list", "info", "reload", "unload", "watch", "unwatch", "config"), args[0]);
         }
-        if (args.length == 2) {
+        if (args.length >= 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (sub.equals("reload") || sub.equals("unload")) {
                 List<String> options = new ArrayList<>();
                 options.add("all");
                 options.addAll(pklManager.getLoadedIds());
                 Collections.sort(options);
-                return filterPrefix(options, args[1]);
+                return completeId(options, args);
             }
             if (sub.equals("info") || sub.equals("watch")) {
                 List<String> options = new ArrayList<>(pklManager.getLoadedIds());
                 Collections.sort(options);
-                return filterPrefix(options, args[1]);
+                return completeId(options, args);
             }
             if (sub.equals("unwatch")) {
                 List<String> options = new ArrayList<>();
                 options.add("all");
                 options.addAll(fileWatcher.getWatchedIds());
                 Collections.sort(options);
-                return filterPrefix(options, args[1]);
+                return completeId(options, args);
             }
         }
         return Collections.emptyList();
+    }
+
+    /** Ids can contain spaces, so everything after the subcommand is one id. */
+    private static String joinId(String[] args) {
+        return String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+    }
+
+    /** A completion replaces only the last word, so the words before it are left out of the suggestions. */
+    private static List<String> completeId(List<String> options, String[] args) {
+        String typed = joinId(args);
+        int lastWord = typed.lastIndexOf(' ') + 1;
+        return filterPrefix(options, typed).stream().map(option -> option.substring(lastWord)).toList();
     }
 
     private static List<String> filterPrefix(List<String> options, String prefix) {

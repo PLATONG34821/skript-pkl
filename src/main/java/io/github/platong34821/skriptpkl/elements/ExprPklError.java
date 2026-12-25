@@ -16,7 +16,10 @@ import org.skriptlang.skript.registration.SyntaxInfo;
 import org.skriptlang.skript.registration.SyntaxRegistry;
 
 @Name("Last Pkl Error")
-@Description("Returns the most recent Pkl evaluation or validation error message, or unset if the last load succeeded.")
+@Description({
+        "Returns the error message of the most recent Pkl operation, or unset if the last load succeeded.",
+        "Right after a load or reload effect, asynchronous or not, it is the result of that very effect. In 'on pkl error' it is the error the event was called for."
+})
 @Examples({
         "load pkl \"plugins/Skript/data/shop.pkl\" as \"shop\"",
         "if last pkl error is set:",

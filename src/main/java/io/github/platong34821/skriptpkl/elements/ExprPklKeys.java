@@ -21,7 +21,8 @@ import java.util.List;
 @Name("Pkl Keys / Nodes")
 @Description({
         "Returns child keys, direct dot-joined node paths, or all recursive nested node paths from a loaded Apple Pkl module.",
-        "Preserves exact Pkl declaration order."
+        "Preserves exact Pkl declaration order.",
+        "Node paths quote keys that contain dots, brackets or quotes, so each of them can be used as a path again."
 })
 @Examples({
         "loop pkl keys \"items\" from \"shop\":",
@@ -69,6 +70,9 @@ public class ExprPklKeys extends SimpleExpression<String> {
             return null;
         }
         String path = pathExpr != null ? pathExpr.getSingle(event) : null;
+        if (pathExpr != null && path == null) {
+            return null; // an unset path is not the whole module
+        }
         PklManager manager = SkriptPklPlugin.getInstance().getPklManager();
         List<String> result = (mode == 3)
                 ? manager.getRecursiveNodes(id, path)

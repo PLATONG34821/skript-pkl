@@ -20,6 +20,11 @@
 
 ---
 
+## Requirements
+- Java 21+
+- Paper 1.21.1+ (Folia is not supported)
+- [Skript](https://github.com/SkriptLang/Skript) 2.15+ (Skript 2.17.2 itself needs Paper 1.21.5+)
+
 ## Example
 
 `plugins/Skript/data/shop.pkl`

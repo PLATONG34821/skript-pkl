@@ -8,6 +8,7 @@ import ch.njol.skript.lang.Expression;
 import ch.njol.skript.lang.SkriptParser.ParseResult;
 import ch.njol.skript.lang.util.SimpleExpression;
 import ch.njol.util.Kleenean;
+import io.github.platong34821.skriptpkl.PklManager;
 import io.github.platong34821.skriptpkl.PklManager.RenderFormat;
 import io.github.platong34821.skriptpkl.SkriptPklPlugin;
 import org.bukkit.event.Event;
@@ -17,7 +18,10 @@ import org.skriptlang.skript.registration.SyntaxInfo;
 import org.skriptlang.skript.registration.SyntaxRegistry;
 
 @Name("Render Pkl")
-@Description("Renders a loaded Apple Pkl module (or nested path) into JSON, YAML, Pcf, or Java Properties text using Pkl's native renderers.")
+@Description({
+        "Renders a loaded Apple Pkl module (or nested path) into JSON, YAML, Pcf, or Java Properties text using Pkl's native renderers.",
+        "If that is not possible, the result is unset and 'last pkl error' holds the reason."
+})
 @Examples({
         "set {_json} to pkl render \"shop\" as json",
         "set {_yaml} to pkl render \"shop\" at \"items\" as yaml",
@@ -57,12 +61,14 @@ public class ExprPklRender extends SimpleExpression<String> {
 
     @Override
     protected String @Nullable [] get(Event event) {
+        PklManager manager = SkriptPklPlugin.getInstance().getPklManager();
         String id = idExpr.getSingle(event);
-        if (id == null) {
+        String path = pathExpr != null ? pathExpr.getSingle(event) : null;
+        if (id != null && pathExpr != null && path == null) {
+            manager.recordError(id, "Failed to render Pkl '" + id + "': the path is not set.");
             return null;
         }
-        String path = pathExpr != null ? pathExpr.getSingle(event) : null;
-        String rendered = SkriptPklPlugin.getInstance().getPklManager().render(id, path, format);
+        String rendered = manager.render(id, path, format);
         return rendered != null ? new String[]{rendered} : null;
     }
 

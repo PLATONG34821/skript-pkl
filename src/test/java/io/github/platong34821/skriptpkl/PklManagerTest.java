@@ -5,19 +5,25 @@ import io.github.platong34821.skriptpkl.PklManager.RenderFormat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class PklManagerTest {
 
@@ -450,5 +456,269 @@ class PklManagerTest {
             assertTrue(watcher.unwatch("watched"));
             assertFalse(watcher.isWatching("watched"));
         }
+    }
+
+    /** Imports {@link #createGate the gate} and takes its {@code v} from there. */
+    static final String WAITS_FOR_GATE = "import \"gate.pkl\"\nv = gate.v\n";
+    /** Java 21 can only read a named pipe the way Pkl does it without a root directory. */
+    static final PklConfig GATE_CONFIG = new PklConfig(10, false, false, 100);
+
+    /** Creates gate.pkl, a named pipe: an evaluation that imports it waits until it has been written and closed. */
+    static Path createGate(Path dir) throws Exception {
+        Path gate = dir.resolve("gate.pkl");
+        boolean created = false;
+        try {
+            created = new ProcessBuilder("mkfifo", gate.toString()).start().waitFor() == 0;
+        } catch (IOException ignored) {
+            // no named pipes on this system
+        }
+        assumeTrue(created);
+        return gate;
+    }
+
+    @Test
+    void untypedBlocksWithOnlyElementsAreLists(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), """
+                tags { "weapon"; "starter" }
+                nested { new { 1; 2 }; new { name = "x" } }
+                mixed { name = "x"; "element" }
+                empty {}
+                """);
+        PklManager mgr = new PklManager(tempDir, LOG);
+        assertTrue(mgr.load("a.pkl", "a"), () -> "Load failed: " + mgr.getLastError());
+
+        assertEquals(List.of("weapon", "starter"), mgr.getList("a", "tags"));
+        assertEquals("starter", mgr.getValue("a", "tags.1"));
+        assertEquals(List.of(1L, 2L), mgr.getList("a", "nested.0"));
+        assertEquals("map", mgr.getType("a", "nested.1"));
+        assertEquals("map", mgr.getType("a", "mixed"));
+        assertEquals("map", mgr.getType("a", "empty"));
+
+        assertEquals("[\"weapon\",\"starter\"]", mgr.render("a", "tags", RenderFormat.JSON).replaceAll("\\s", ""));
+        assertEquals("- weapon\n- starter", mgr.render("a", "tags", RenderFormat.YAML).strip());
+        assertTrue(mgr.render("a", null, RenderFormat.JSON).replaceAll("\\s", "").startsWith("{\"tags\":[\"weapon\",\"starter\"]"));
+        // Properties files know no lists, there the elements keep their numbers.
+        assertTrue(mgr.render("a", null, RenderFormat.PROPERTIES).contains("tags.1 = starter"));
+    }
+
+    @Test
+    void nodePathsLeadBackToTheirValues(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), """
+                items {
+                  ["essentials.fly"] { name = "Fly" }
+                  ["essentials"] { fly { name = "another one" } }
+                  ["Bob's Sword"] { name = "Bob"; tags = List("a", "b") }
+                  ["slot[1]"] { name = "Slot" }
+                  ["say \\"hi\\""] { name = "Quotes" }
+                  [""] { name = "Empty" }
+                }
+                """);
+        PklManager mgr = new PklManager(tempDir, LOG);
+        assertTrue(mgr.load("a.pkl", "a"), () -> "Load failed: " + mgr.getLastError());
+
+        List<String> keys = mgr.getKeys("a", "items", false);
+        assertEquals(List.of("essentials.fly", "essentials", "Bob's Sword", "slot[1]", "say \"hi\"", ""), keys);
+        List<String> nodes = mgr.getKeys("a", "items", true);
+        List<Object> names = nodes.stream().map(node -> mgr.getValue("a", node + ".name")).toList();
+        assertEquals(Arrays.asList("Fly", null, "Bob", "Slot", "Quotes", "Empty"), names);
+        for (String node : mgr.getRecursiveNodes("a", null)) {
+            assertTrue(mgr.pathExists("a", node, PathCheck.ANY), node);
+        }
+        assertEquals("Bob", mgr.getValue("a", "items.Bob's Sword.name"));
+    }
+
+    @Test
+    void rendersNumericKeysAndSetElements(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), """
+                levels = Map(1, "one", 2, "two")
+                set = Set("a", "b")
+                pair = Pair("left", "right")
+                """);
+        PklManager mgr = new PklManager(tempDir, LOG);
+        assertTrue(mgr.load("a.pkl", "a"));
+        assertEquals("\"two\"", mgr.render("a", "levels.2", RenderFormat.JSON));
+        assertEquals("\"b\"", mgr.render("a", "set.1", RenderFormat.JSON));
+        assertEquals("\"right\"", mgr.render("a", "pair.1", RenderFormat.JSON));
+    }
+
+    @Test
+    void whatCannotBeDoneIsReported(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), "x = 1\n");
+        PklManager mgr = new PklManager(tempDir, LOG);
+        List<String> ids = new ArrayList<>();
+        mgr.setListener(new PklManager.PklListener() {
+            @Override
+            public void onError(String id, String error) {
+                ids.add(id);
+            }
+        });
+        assertTrue(mgr.load("a.pkl", "a"));
+
+        assertFalse(mgr.load("../outside.pkl", " outside "));
+        assertFalse(mgr.load(null, "b"));
+        assertFalse(mgr.load("a.pkl", " "));
+        assertFalse(mgr.loadText(null, "b", null, null));
+        assertFalse(mgr.loadText("x = 1", null, null, null));
+        assertFalse(mgr.reload(null));
+        assertEquals(List.of(), mgr.loadDirectory(null, null, false, null, null));
+        assertNull(mgr.render(null, null, RenderFormat.JSON));
+        assertNull(mgr.render("unknown", null, RenderFormat.JSON));
+        assertNull(mgr.render("a", "x.y", RenderFormat.JSON));
+        assertEquals(Arrays.asList("outside", "b", null, "b", null, null, null, null, "unknown", "a"), ids);
+        assertEquals(Set.of("a"), mgr.getLoadedIds());
+    }
+
+    @Test
+    void anErrorHandlerIsNotCalledAgainForItsOwnError(@TempDir Path tempDir) {
+        PklManager mgr = new PklManager(tempDir, LOG);
+        List<String> errors = new ArrayList<>();
+        mgr.setListener(new PklManager.PklListener() {
+            @Override
+            public void onError(String id, String error) {
+                errors.add(id + ": " + error.split(" ")[2]);
+                mgr.render(id, null, RenderFormat.JSON); // fails too, the id is not loaded
+            }
+        });
+
+        assertFalse(mgr.loadText("v = ", "broken", null, null));
+        assertEquals(List.of("broken: evaluate", "broken: render"), errors);
+
+        errors.clear();
+        assertNull(mgr.render("other", null, RenderFormat.JSON));
+        assertNull(mgr.render("other", null, RenderFormat.JSON));
+        assertEquals(List.of("other: render", "other: render"), errors, "the same error later on is a new one");
+    }
+
+    @Test
+    void bytesBecomeBase64(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), "b = Bytes(1, 2, 255)\n");
+        PklManager mgr = new PklManager(tempDir, LOG);
+        assertTrue(mgr.load("a.pkl", "a"));
+        assertEquals("AQL/", mgr.getValue("a", "b"));
+    }
+
+    @Test
+    void aTimedOutFileDoesNotAffectTheOthers(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), "v = 1\n");
+        Files.writeString(tempDir.resolve("b_slow.pkl"),
+                "local function f(n: Int): Int = if (n < 2) n else f(n - 1) + f(n - 2)\nv = f(60)\n");
+        Files.writeString(tempDir.resolve("c.pkl"), "v = 3\n");
+        Files.writeString(tempDir.resolve("d.pkl"), "v = 4\n");
+        PklManager mgr = new PklManager(tempDir, LOG);
+        assertTrue(mgr.loadText("v = 0", "first", null, null)); // the very first evaluation starts Pkl, which takes a while
+        mgr.setConfig(new PklConfig(2, true, false, 100));
+        assertEquals(List.of("a", "c", "d"), mgr.loadDirectory(".", "", false, List.of(), Map.of()));
+        assertTrue(mgr.getLastError().contains("1 file(s) failed"), mgr.getLastError());
+        assertTrue(mgr.getLastError().contains("timed out"), mgr.getLastError());
+    }
+
+    @Test
+    void fractionsOfASecondAreAValidTimeLimit() {
+        assertEquals(Duration.ofMillis(500), new PklConfig(0.5, true, false, 100).evaluationTimeout());
+        assertEquals(Duration.ofSeconds(10), PklConfig.DEFAULT.evaluationTimeout());
+        assertEquals(Duration.ofMillis(1), new PklConfig(0.0001, true, false, 100).evaluationTimeout());
+        assertNull(new PklConfig(0, true, false, 100).evaluationTimeout());
+        assertNull(new PklConfig(-1, true, false, 100).evaluationTimeout());
+    }
+
+    @Test
+    void anUnreadableSubfolderIsReportedAndSkipped(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), "v = 1\n");
+        Path locked = Files.createDirectories(tempDir.resolve("locked"));
+        Files.writeString(Files.createDirectories(tempDir.resolve("z")).resolve("b.pkl"), "v = 2\n");
+        assumeTrue(locked.toFile().setReadable(false) && !Files.isReadable(locked));
+        try {
+            PklManager mgr = new PklManager(tempDir, LOG);
+            assertEquals(List.of("a", "z/b"), mgr.loadDirectory(".", "", true, List.of(), Map.of()));
+            assertTrue(mgr.getLastError().contains("locked"), mgr.getLastError());
+        } finally {
+            locked.toFile().setReadable(true);
+        }
+    }
+
+    @Test
+    void linkedFoldersAreFollowedInsideTheServerRoot(@TempDir Path tempDir) throws Exception {
+        Path server = Files.createDirectories(tempDir.resolve("server"));
+        Path shared = Files.createDirectories(server.resolve("shared"));
+        Path configs = Files.createDirectories(server.resolve("configs"));
+        Path outside = Files.createDirectories(tempDir.resolve("outside"));
+        Files.writeString(shared.resolve("a.pkl"), "v = 1\n");
+        Files.writeString(outside.resolve("b.pkl"), "v = 2\n");
+        try {
+            Files.createSymbolicLink(configs.resolve("linked"), shared);
+            Files.createSymbolicLink(configs.resolve("away"), outside);
+            Files.createSymbolicLink(configs.resolve("loop"), configs);
+        } catch (IOException | UnsupportedOperationException e) {
+            assumeTrue(false, "no symbolic links here");
+        }
+
+        PklManager mgr = new PklManager(server, LOG);
+        assertEquals(List.of("linked/a"), mgr.loadDirectory("configs", "", true, List.of(), Map.of()));
+        assertTrue(mgr.getLastError().contains("outside server root"), mgr.getLastError());
+        assertTrue(mgr.getLastError().contains("1 file(s) failed"), mgr.getLastError());
+    }
+
+    @Test
+    void generatedIdsHaveNoOuterSpaces(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("a.pkl"), "v = 1\n");
+        PklManager mgr = new PklManager(tempDir, LOG);
+        assertEquals(List.of("my a"), mgr.loadDirectory(".", " my ", false, List.of(), Map.of()));
+        assertEquals(1L, mgr.getValue("my a", "v"));
+        assertTrue(mgr.unload(" my a "));
+    }
+
+    @Test
+    void errorsOfSeparateOperationsDoNotMix(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("good.pkl"), "v = 1\n");
+        Files.writeString(tempDir.resolve("bad.pkl"), "v = \n");
+        PklManager mgr = new PklManager(tempDir, LOG);
+
+        // Off the main thread: the result is handed over, not published.
+        assertFalse(mgr.load("bad.pkl", "bad"));
+        assertNull(mgr.runDetached(() -> assertTrue(mgr.load("good.pkl", "good"))));
+        assertTrue(mgr.getLastError().contains("'bad'"));
+        assertTrue(mgr.load("good.pkl", "good"));
+        String detached = mgr.runDetached(() -> {
+            assertFalse(mgr.load("missing.pkl", "missing"));
+            assertTrue(mgr.getLastError().contains("not found"));
+        });
+        assertTrue(detached.contains("not found"));
+        assertNull(mgr.getLastError());
+
+        // Whoever reacts to an error sees that one, and does not replace it by loading something else.
+        List<String> seen = new ArrayList<>();
+        mgr.setListener(new PklManager.PklListener() {
+            @Override
+            public void onError(String id, String error) {
+                mgr.withLastError(error, () -> {
+                    seen.add(mgr.getLastError());
+                    assertTrue(mgr.load("good.pkl", "good"));
+                    assertNull(mgr.getLastError());
+                });
+            }
+        });
+        assertFalse(mgr.load("bad.pkl", "bad"));
+        assertEquals(List.of(mgr.getLastError()), seen);
+    }
+
+    @Test
+    void anOlderReloadDoesNotReplaceANewerOne(@TempDir Path tempDir) throws Exception {
+        Path file = Files.writeString(tempDir.resolve("a.pkl"), "v = 1\n");
+        PklManager mgr = new PklManager(tempDir, LOG, GATE_CONFIG);
+        assertTrue(mgr.load("a.pkl", "a"));
+
+        Path gate = createGate(tempDir);
+        Files.writeString(file, WAITS_FOR_GATE);
+        AtomicBoolean slowSucceeded = new AtomicBoolean();
+        Thread slow = new Thread(() -> slowSucceeded.set(mgr.reload("a")));
+        slow.start();
+        try (OutputStream out = Files.newOutputStream(gate)) { // opens once the evaluation is waiting
+            out.write("v = \"old\"\n".getBytes(StandardCharsets.UTF_8));
+            Files.writeString(file, "v = \"new\"\n");
+            assertTrue(mgr.reload("a"));
+        }
+        slow.join();
+        assertTrue(slowSucceeded.get());
+        assertEquals("new", mgr.getValue("a", "v"));
     }
 }

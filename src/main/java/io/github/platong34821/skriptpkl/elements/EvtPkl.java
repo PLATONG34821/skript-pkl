@@ -36,7 +36,7 @@ public class EvtPkl extends SkriptEvent {
                 .supplier(EvtPkl::new)
                 .addEvent(PklReloadEvent.class)
                 .addPattern("pkl reload [of %-string%]")
-                .addDescription("Called when an Apple Pkl module is reloaded manually, via /skpkl reload, or automatically by 'watch pkl'. Use 'event-string' for the module ID.")
+                .addDescription("Called when an Apple Pkl module is reloaded manually, via /skpkl reload, or automatically by 'watch pkl', which includes a watched file that could not be loaded before. Use 'event-string' for the module ID.")
                 .addExamples(
                         "on pkl reload of \"shop\":",
                         "    send \"Shop config refreshed!\" to console"
