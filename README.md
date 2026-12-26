@@ -9,7 +9,6 @@
 <p align="center">
   <a href="https://github.com/PLATONG34821/skript-pkl/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/PLATONG34821/skript-pkl/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/PLATONG34821/skript-pkl/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/PLATONG34821/skript-pkl"></a>
-  <a href="https://github.com/PLATONG34821/skript-pkl/wiki"><img alt="Wiki" src="https://img.shields.io/badge/docs-wiki-green"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/PLATONG34821/skript-pkl"></a>
   <a href="https://github.com/sponsors/PLATONG34821"><img alt="Sponsor" src="https://img.shields.io/badge/sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white"></a>
 </p>
@@ -19,6 +18,12 @@
   <a href="https://www.spigotmc.org/resources/skript-pkl.141877/"><img alt="Download on SpigotMC" src="https://img.shields.io/badge/download-SpigotMC-ed8106?logo=spigotmc&logoColor=white"></a>
   <a href="https://modrinth.com/plugin/skript-pkl"><img alt="Download on Modrinth" src="https://img.shields.io/badge/download-Modrinth-00af5c?logo=modrinth&logoColor=white"></a>
   <a href="https://hangar.papermc.io/PLATONG34821/skript-pkl"><img alt="Download on Hangar" src="https://img.shields.io/badge/download-Hangar-004ee9"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/PLATONG34821/skript-pkl/wiki"><img alt="Wiki" src="https://img.shields.io/badge/docs-wiki-green"></a>
+  <a href="https://docs.skunity.com/syntax/search/addon:skript-pkl"><img alt="Docs on skUnity" src="https://img.shields.io/badge/docs-skUnity-de2121"></a>
+  <a href="https://skripthub.net/docs/?addon=skript-pkl"><img alt="Docs on Skript Hub" src="https://img.shields.io/badge/docs-skriptHub-3EBBB1"></a>
 </p>
 
 <p align="center">
